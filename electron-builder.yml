@@ -1,0 +1,22 @@
+appId: com.signflow.desktop
+productName: SignFlow
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+mac:
+  category: public.app-category.productivity
+  target:
+    - dmg
+    - zip
+win:
+  target:
+    - nsis
+    - portable
+linux:
+  category: Office
+  target:
+    - AppImage
+    - deb
