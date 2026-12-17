@@ -12,11 +12,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveSignatures: (signatures: unknown[], activeSignatureId: string | null, activeInitialsId?: string | null) =>
     ipcRenderer.invoke('store:save-signatures', { signatures, activeSignatureId, activeInitialsId }),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('store:save-settings', settings),
-  runLocalOcr: (pngDataUrl: string) => ipcRenderer.invoke('ocr:recognize', { pngDataUrl }),
   getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.invoke('updater:install'),
+  toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
+  toggleDevTools: () => ipcRenderer.invoke('window:toggle-devtools'),
+  quitApp: () => ipcRenderer.invoke('app:quit'),
   onUpdateStateChange: (listener: (state: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
     ipcRenderer.on('updater:state', handler);

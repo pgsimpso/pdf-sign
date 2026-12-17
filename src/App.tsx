@@ -1,15 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
-import type { AppSettings, AssetKind, DetectedField, PdfPageInfo, PlacedStamp, SignatureAsset, UpdateState } from './types';
+import type { AppSettings, AssetKind, PdfPageInfo, PlacedStamp, SignatureAsset, UpdateState } from './types';
 import { DEFAULT_SETTINGS, getDesktopApi } from './hooks/useDesktopApi';
-import { loadPdfDocument, renderPageForAnalysis } from './lib/pdfLoader';
-import { analyzePageWithVisionML } from './lib/visionEngine';
-import { runLocalOcrOnCanvas } from './lib/ocrEngine';
+import { loadPdfDocument } from './lib/pdfLoader';
 import { exportSignedPdf } from './lib/pdfExporter';
 import { generateSampleContractPdf } from './lib/samplePdfGenerator';
 import { getTodayFormatted } from './lib/dateUtils';
-import { clamp } from './lib/scanPreprocessor';
-import { TopBar } from './components/TopBar';
+import { clamp } from './lib/mathUtils';
+import { TopBar, type ActivePlacementTool } from './components/TopBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { PdfWorkspace } from './components/PdfWorkspace';
 import { SignatureStudioModal } from './components/SignatureStudioModal';
@@ -20,7 +18,6 @@ import type { PlacementTool } from './components/PageOverlay';
 
 const uid = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 const isPdf = (f: File) => f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf';
-const isActionField = (f: DetectedField) => f.kind === 'signature' || f.kind === 'initials';
 
 export function App() {
   const api = getDesktopApi();
@@ -34,25 +31,21 @@ export function App() {
     typeof window === 'undefined' ? 1.05 : Number(clamp((window.innerWidth - 330) / 612, 0.75, 1.15).toFixed(2))
   );
 
-  const [fields, setFields] = useState<DetectedField[]>([]);
   const [stamps, setStamps] = useState<PlacedStamp[]>([]);
-  const [history, setHistory] = useState<Array<{ fields: DetectedField[]; stamps: PlacedStamp[] }>>([]);
-  const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
+  const [history, setHistory] = useState<PlacedStamp[][]>([]);
   const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
-  const [tool, setTool] = useState<PlacementTool>('auto');
-  const [pendingFieldAfterAsset, setPendingFieldAfterAsset] = useState<DetectedField | null>(null);
+  const [editingStampId, setEditingStampId] = useState<string | null>(null);
+  const [tool, setTool] = useState<PlacementTool>('select');
+  const [pendingToolAfterAsset, setPendingToolAfterAsset] = useState<AssetKind | null>(null);
   const [showSigStudio, setShowSigStudio] = useState(false);
   const [studioMode, setStudioMode] = useState<AssetKind>('signature');
   const [showSettings, setShowSettings] = useState(false);
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanProgressText, setScanProgressText] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const scanTokenRef = useRef(0);
 
   const fullSignatures = signatures.filter((s) => (s.assetKind ?? 'signature') === 'signature');
   const initialAssets = signatures.filter((s) => s.assetKind === 'initials');
@@ -104,17 +97,15 @@ export function App() {
   const pushHistory = () =>
     setHistory((prev) => [
       ...prev.slice(-29),
-      {
-        fields: fields.map((f) => ({ ...f, rect: { ...f.rect } })),
-        stamps: stamps.map((s) => ({ ...s, rect: { ...s.rect } })),
-      },
+      stamps.map((s) => ({ ...s, rect: { ...s.rect } })),
     ]);
 
   const handleUndo = () =>
     setHistory((prev) => {
       if (!prev.length) return prev;
       const last = prev[prev.length - 1];
-      setFields(last.fields); setStamps(last.stamps);
+      setStamps(last);
+      setEditingStampId(null);
       return prev.slice(0, -1);
     });
 
@@ -123,156 +114,64 @@ export function App() {
     setShowSigStudio(true);
   };
 
-  const runFieldDetection = async (doc: pdfjsLib.PDFDocumentProxy, numPages: number, cfg: AppSettings) => {
-    const token = ++scanTokenRef.current;
-    setIsScanning(true);
-    setScanProgressText(`Scanning page 1 of ${numPages}...`);
-    const all: DetectedField[] = [];
-    let firstActionId: string | null = null;
-    try {
-      for (let i = 0; i < numPages; i++) {
-        if (scanTokenRef.current !== token) return;
-        setScanProgressText(`Scanning page ${i + 1} of ${numPages}...`);
-        const r = await renderPageForAnalysis(doc, i);
-        if (scanTokenRef.current !== token) {
-          r.canvas.width = 0;
-          r.canvas.height = 0;
-          return;
-        }
-        let tokens = r.textTokens;
-        if (tokens.length < 6 && cfg.enableOcrFallback) {
-          setScanProgressText(`OCR page ${i + 1} of ${numPages}...`);
-          tokens = [...tokens, ...(await runLocalOcrOnCanvas(r.canvas))];
-        }
-        const pageFields = analyzePageWithVisionML({
-          pageIndex: i, rgba: r.rgba, width: r.width, height: r.height,
-          textTokens: tokens, acroFormFields: r.acroFormFields, detectionThreshold: cfg.detectionThreshold,
-        });
-        // Release offscreen canvas immediately so long 12-20+ page scans stay lean in RAM
-        r.canvas.width = 0;
-        r.canvas.height = 0;
-
-        if (scanTokenRef.current !== token) return;
-        if (pageFields.length) {
-          all.push(...pageFields);
-          // Stream newly detected fields into state progressively while preserving user actions on earlier pages
-          setFields((prev) => {
-            const byId = new Map(prev.map((f) => [f.id, f]));
-            const merged = [...prev];
-            for (const f of pageFields) {
-              if (!byId.has(f.id)) merged.push(f);
-            }
-            return merged;
-          });
-          if (!firstActionId) {
-            firstActionId = pageFields.find(isActionField)?.id ?? null;
-            if (firstActionId) setActiveFieldId(firstActionId);
-          }
-        }
-      }
-      if (scanTokenRef.current !== token) return;
-      const sigs = all.filter((f) => f.kind === 'signature').length;
-      const inits = all.filter((f) => f.kind === 'initials').length;
-      const dates = all.filter((f) => f.kind === 'date').length;
-      const parts: string[] = [];
-      if (sigs) parts.push(`${sigs} ${sigs === 1 ? 'signature' : 'signatures'}`);
-      if (inits) parts.push(`${inits} ${inits === 1 ? 'initial' : 'initials'}`);
-      if (dates) parts.push(`${dates} ${dates === 1 ? 'date' : 'dates'}`);
-      pushToast(parts.length
-        ? { tone: 'info', title: `Found ${parts.join(', ')}`, description: 'Click any golden "Sign" or violet "Initial" hotspot to stamp.' }
-        : { tone: 'info', title: 'No fields auto-detected', description: 'Use "+ Sign", "+ Initial", or "+ Date" in the toolbar to place stamps anywhere.' });
-    } catch (err) {
-      if (scanTokenRef.current === token) pushToast({ tone: 'error', title: 'Field scan encountered an issue', description: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (scanTokenRef.current === token) { setIsScanning(false); setScanProgressText(''); }
-    }
-  };
-
   const openPdfBytes = async (name: string, bytes: Uint8Array) => {
     try {
       const loaded = await loadPdfDocument(bytes);
-      setFileName(name); setPdfBytes(bytes); setPdfDoc(loaded.doc); setPages(loaded.pages);
-      setFields([]); setStamps([]); setHistory([]); setSelectedStampId(null); setActiveFieldId(null); setTool('auto');
-      if (settings.autoDetectOnLoad) void runFieldDetection(loaded.doc, loaded.numPages, settings);
+      setFileName(name);
+      setPdfBytes(bytes);
+      setPdfDoc(loaded.doc);
+      setPages(loaded.pages);
+      setStamps([]);
+      setHistory([]);
+      setSelectedStampId(null);
+      setEditingStampId(null);
+      setTool('select');
     } catch (err) {
       pushToast({ tone: 'error', title: 'Unable to open PDF', description: err instanceof Error ? err.message : 'The file may be corrupted or unsupported.' });
     }
   };
 
-  const handleOpenPdfDialog = async () => { const res = await api.openPdfDialog(); if (res) await openPdfBytes(res.fileName, res.bytes); };
-  const handleDropPdfFile = async (file: File) =>
-    isPdf(file) ? openPdfBytes(file.name, new Uint8Array(await file.arrayBuffer())) : pushToast({ tone: 'error', title: 'Please drop a PDF file', description: `"${file.name}" is not a PDF document.` });
-
-  const alignAssetRectToBaseline = (field: DetectedField, targetH: number, baselineFrac = 0.94) => {
-    const rot = field.rotation ?? 0;
-    const h = Math.max(field.rect.height, targetH);
-    let rect = { x: field.rect.x, y: Math.max(0.005, field.baselineY - h * baselineFrac), width: field.rect.width, height: h };
-    if (Math.abs(rot) >= 0.05) {
-      const pageInfo = pages[field.pageIndex];
-      const aspect = pageInfo ? pageInfo.width / Math.max(1, pageInfo.height) : 612 / 792;
-      const rad = (rot * Math.PI) / 180;
-      const cx0 = field.rect.x + field.rect.width * 0.5;
-      const cy0 = field.rect.y + field.rect.height * 0.5;
-      const bx = cx0 * aspect - 0.4 * field.rect.height * Math.sin(rad);
-      const by = cy0 + 0.4 * field.rect.height * Math.cos(rad);
-      const cx1 = (bx + (baselineFrac - 0.5) * h * Math.sin(rad)) / aspect;
-      const cy1 = by - (baselineFrac - 0.5) * h * Math.cos(rad);
-      rect = {
-        x: clamp(cx1 - field.rect.width * 0.5, 0.005, Math.max(0.005, 1 - field.rect.width)),
-        y: clamp(cy1 - h * 0.5, 0.005, Math.max(0.005, 1 - h)),
-        width: field.rect.width,
-        height: h,
-      };
-    }
-    return { rect, rot };
+  const handleOpenPdfDialog = async () => {
+    const res = await api.openPdfDialog();
+    if (res) await openPdfBytes(res.fileName, res.bytes);
   };
 
-  const stampHotspot = (field: DetectedField, sigToUse: SignatureAsset | null, initToUse: SignatureAsset | null) => {
-    if (field.kind === 'signature' && !sigToUse) {
-      setPendingFieldAfterAsset(field);
+  const handleDropPdfFile = async (file: File) =>
+    isPdf(file)
+      ? openPdfBytes(file.name, new Uint8Array(await file.arrayBuffer()))
+      : pushToast({ tone: 'error', title: 'Please drop a PDF file', description: `"${file.name}" is not a PDF document.` });
+
+  const handleEditStamp = (nextId: string | null) => {
+    if (editingStampId && editingStampId !== nextId) {
+      const prev = stamps.find((s) => s.id === editingStampId);
+      if (prev && prev.kind === 'text' && !prev.text?.trim()) {
+        setStamps((list) => list.filter((s) => s.id !== editingStampId));
+        if (selectedStampId === editingStampId) setSelectedStampId(null);
+      }
+    }
+    setEditingStampId(nextId);
+  };
+
+  const handleSelectTool = (nextTool: ActivePlacementTool) => {
+    if (tool === nextTool) {
+      setTool('select');
+      return;
+    }
+    if (nextTool === 'signature' && !activeSignature) {
+      setPendingToolAfterAsset('signature');
       openStudio('signature');
-      return pushToast({ tone: 'info', title: 'Set up your signature once', description: 'Upload or draw a signature, then Yellowtab will stamp this field.' });
+      pushToast({ tone: 'info', title: 'Set up your signature once', description: 'Upload or draw a signature, then click anywhere on the PDF to place it.' });
+      return;
     }
-    if (field.kind === 'initials' && !initToUse) {
-      setPendingFieldAfterAsset(field);
+    if (nextTool === 'initials' && !activeInitials) {
+      setPendingToolAfterAsset('initials');
       openStudio('initials');
-      return pushToast({ tone: 'info', title: 'Set up your initials once', description: 'Type, draw, or upload your initials to click-to-initial anywhere.' });
+      pushToast({ tone: 'info', title: 'Set up your initials once', description: 'Type, draw, or upload your initials, then click anywhere on the PDF to place them.' });
+      return;
     }
-
-    pushHistory();
-    const added: PlacedStamp[] = [], signedIds = new Set<string>([field.id]);
-    const mkDate = (f: DetectedField, id: string, pairedStampId?: string): PlacedStamp => ({
-      id, pageIndex: f.pageIndex, kind: 'date', rect: { ...f.rect }, rotation: f.rotation ?? 0, fieldId: f.id, pairedStampId,
-      text: getTodayFormatted(f.dateFormatHint ?? settings.defaultDateFormat), fontSizeRatio: 0.0145, fontColor: '#172542',
-    });
-
-    if (field.kind === 'signature' && sigToUse) {
-      const sigId = uid('stamp-sig');
-      const paired = field.pairedFieldId ? fields.find((f) => f.id === field.pairedFieldId && f.status === 'pending') : undefined;
-      const pairedDateId = paired ? uid('stamp-date') : undefined;
-      if (paired && pairedDateId) { signedIds.add(paired.id); added.push(mkDate(paired, pairedDateId, sigId)); }
-      const { rect, rot } = alignAssetRectToBaseline(field, 0.048, 0.94);
-      added.push({
-        id: sigId, pageIndex: field.pageIndex, kind: 'signature',
-        rect, rotation: rot, fieldId: field.id, pairedStampId: pairedDateId,
-        signatureId: sigToUse.id, signatureDataUrl: sigToUse.dataUrl,
-      });
-    } else if (field.kind === 'initials' && initToUse) {
-      const { rect, rot } = alignAssetRectToBaseline(field, 0.026, 0.92);
-      added.push({
-        id: uid('stamp-init'), pageIndex: field.pageIndex, kind: 'initials',
-        rect, rotation: rot, fieldId: field.id,
-        signatureId: initToUse.id, signatureDataUrl: initToUse.dataUrl,
-      });
-    } else if (field.kind === 'date') {
-      added.push(mkDate(field, uid('stamp-date')));
-    }
-
-    const nextFields = fields.map((f) => (signedIds.has(f.id) ? { ...f, status: 'signed' as const } : f));
-    setFields(nextFields);
-    setStamps((p) => [...p, ...added]);
-    const nextPending = nextFields.find((f) => isActionField(f) && f.status === 'pending');
-    setActiveFieldId(nextPending?.id ?? null);
+    handleEditStamp(null);
+    setSelectedStampId(null);
+    setTool(nextTool);
   };
 
   const handleDeleteStamp = (stampId: string) => {
@@ -280,55 +179,86 @@ export function App() {
     if (!target) return;
     pushHistory();
     setStamps((p) => p.filter((s) => s.id !== stampId));
-    if (target.fieldId) setFields((p) => p.map((f) => (f.id === target.fieldId ? { ...f, status: 'pending' } : f)));
     if (selectedStampId === stampId) setSelectedStampId(null);
+    if (editingStampId === stampId) setEditingStampId(null);
   };
 
   const handleManualPlace = (pageIndex: number, normX: number, normY: number) => {
-    if (tool === 'signature' && !activeSignature) return openStudio('signature');
-    if (tool === 'initials' && !activeInitials) return openStudio('initials');
-    if (tool === 'auto') return;
+    if (tool === 'select') return;
+    if (tool === 'signature' && !activeSignature) {
+      setPendingToolAfterAsset('signature');
+      openStudio('signature');
+      return;
+    }
+    if (tool === 'initials' && !activeInitials) {
+      setPendingToolAfterAsset('initials');
+      openStudio('initials');
+      return;
+    }
     pushHistory();
-    const id = uid('stamp-manual');
-    const pageRots = fields
-      .filter((f) => f.pageIndex === pageIndex && f.status !== 'dismissed' && typeof f.rotation === 'number')
-      .map((f) => f.rotation ?? 0)
-      .sort((a, b) => a - b);
-    const defaultRot = pageRots.length ? pageRots[Math.floor(pageRots.length / 2)] : 0;
-    const [w, h] =
-      tool === 'signature' ? [0.24, 0.055] : tool === 'initials' ? [0.075, 0.032] : tool === 'date' ? [0.16, 0.032] : [0.22, 0.032];
-    const rect = { x: clamp(normX - w / 2, 0.01, 1 - w), y: clamp(normY - h / 2, 0.01, 1 - h), width: w, height: h };
-    setStamps((p) => [
-      ...p,
+    const id = uid('stamp');
+    const pageInfo = pages[pageIndex];
+    const pageAspect = pageInfo ? pageInfo.width / Math.max(1, pageInfo.height) : 612 / 792;
+
+    let w = 0.22;
+    let h = 0.032;
+    if (tool === 'signature' && activeSignature) {
+      w = 0.24;
+      const assetRatio = activeSignature.height / Math.max(1, activeSignature.width);
+      h = clamp(w * assetRatio * pageAspect, 0.038, 0.085);
+    } else if (tool === 'initials' && activeInitials) {
+      w = 0.075;
+      const assetRatio = activeInitials.height / Math.max(1, activeInitials.width);
+      h = clamp(w * assetRatio * pageAspect, 0.024, 0.055);
+    } else if (tool === 'date') {
+      w = 0.16;
+      h = 0.032;
+    }
+
+    const rect = {
+      x: clamp(normX - w / 2, 0.01, 1 - w),
+      y: clamp(normY - h / 2, 0.01, 1 - h),
+      width: w,
+      height: h,
+    };
+
+    const nextStamp: PlacedStamp =
       tool === 'signature' && activeSignature
-        ? { id, pageIndex, kind: 'signature', rect, rotation: defaultRot, signatureId: activeSignature.id, signatureDataUrl: activeSignature.dataUrl }
+        ? { id, pageIndex, kind: 'signature', rect, rotation: 0, signatureId: activeSignature.id, signatureDataUrl: activeSignature.dataUrl }
         : tool === 'initials' && activeInitials
-          ? { id, pageIndex, kind: 'initials', rect, rotation: defaultRot, signatureId: activeInitials.id, signatureDataUrl: activeInitials.dataUrl }
-          : { id, pageIndex, kind: tool as 'date' | 'text', rect, rotation: defaultRot, text: tool === 'date' ? getTodayFormatted(settings.defaultDateFormat) : 'Click to edit text', fontSizeRatio: 0.0145, fontColor: '#172542' },
-    ]);
-    setSelectedStampId(id); setTool('auto');
+          ? { id, pageIndex, kind: 'initials', rect, rotation: 0, signatureId: activeInitials.id, signatureDataUrl: activeInitials.dataUrl }
+          : {
+              id,
+              pageIndex,
+              kind: tool as 'date' | 'text',
+              rect,
+              rotation: 0,
+              text: tool === 'date' ? getTodayFormatted(settings.defaultDateFormat) : '',
+              fontSizeRatio: 0.0145,
+              fontColor: '#172542',
+            };
+
+    setStamps((p) => [...p, nextStamp]);
+    setSelectedStampId(id);
+    if (tool === 'text') setEditingStampId(id);
+    setTool('select');
   };
 
-  const jumpToField = (field: DetectedField) => {
-    setActiveFieldId(field.id);
+  const handleJumpToStamp = (stamp: PlacedStamp) => {
+    setSelectedStampId(stamp.id);
     const root = scrollContainerRef.current;
-    (root?.querySelector(`[data-field-id="${field.id}"]`) ?? root?.querySelector(`[data-page-index="${field.pageIndex}"]`))
+    (root?.querySelector(`[data-stamp-id="${stamp.id}"]`) ?? root?.querySelector(`[data-page-index="${stamp.pageIndex}"]`))
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
-
-  const handleJumpNext = () => {
-    const pending = fields
-      .filter((f) => isActionField(f) && f.status === 'pending')
-      .sort((a, b) => (a.pageIndex !== b.pageIndex ? a.pageIndex - b.pageIndex : a.baselineY - b.baselineY));
-    if (pending.length) jumpToField(pending[(pending.findIndex((f) => f.id === activeFieldId) + 1) % pending.length] ?? pending[0]);
   };
 
   const handleSavePdf = async () => {
     if (!pdfBytes || !fileName) return;
+    handleEditStamp(null);
     setIsSaving(true);
     try {
       const outName = fileName.replace(/\.pdf$/i, '') + '_signed.pdf';
-      const res = await api.savePdfDialog(outName, await exportSignedPdf(pdfBytes, stamps));
+      const nonEmptyStamps = stamps.filter((s) => s.kind !== 'text' || Boolean(s.text?.trim()));
+      const res = await api.savePdfDialog(outName, await exportSignedPdf(pdfBytes, nonEmptyStamps));
       if (res.saved) pushToast({ tone: 'success', title: 'Signed PDF saved successfully', description: res.filePath || outName, filePath: api.isElectron ? res.filePath : undefined });
       else if (res.error) pushToast({ tone: 'error', title: 'Failed to save PDF', description: res.error });
     } catch (err) {
@@ -340,10 +270,30 @@ export function App() {
   keyHandlerRef.current = (e) => {
     const t = e.target as HTMLElement | null;
     const inInput = Boolean(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && pdfBytes) { e.preventDefault(); void handleSavePdf(); }
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) { e.preventDefault(); handleUndo(); }
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedStampId && !inInput) { e.preventDefault(); handleDeleteStamp(selectedStampId); }
-    else if (selectedStampId && !inInput && (e.key === '[' || e.key === ']' || (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')))) {
+    const hasModal = showSigStudio || showSettings;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o' && !hasModal) {
+      e.preventDefault();
+      void handleOpenPdfDialog();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && pdfBytes) {
+      e.preventDefault();
+      void handleSavePdf();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) {
+      e.preventDefault();
+      handleUndo();
+    } else if ((e.ctrlKey || e.metaKey) && pdfDoc && !hasModal && (e.key === '=' || e.key === '+')) {
+      e.preventDefault();
+      setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))));
+    } else if ((e.ctrlKey || e.metaKey) && pdfDoc && !hasModal && e.key === '-') {
+      e.preventDefault();
+      setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))));
+    } else if ((e.ctrlKey || e.metaKey) && pdfDoc && !hasModal && e.key === '0') {
+      e.preventDefault();
+      setZoom(1);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedStampId && !inInput && !hasModal) {
+      e.preventDefault();
+      handleDeleteStamp(selectedStampId);
+    } else if (selectedStampId && !inInput && !hasModal && (e.key === '[' || e.key === ']' || (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')))) {
       e.preventDefault();
       const delta = (e.key === '[' || e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : 0.5);
       pushHistory();
@@ -355,16 +305,25 @@ export function App() {
           return { ...s, rotation: Math.abs(next) < 0.05 ? 0 : Number(next.toFixed(1)) };
         })
       );
+    } else if (pdfDoc && !inInput && !hasModal && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 's') { e.preventDefault(); handleSelectTool('signature'); }
+      else if (k === 'i') { e.preventDefault(); handleSelectTool('initials'); }
+      else if (k === 'd') { e.preventDefault(); handleSelectTool('date'); }
+      else if (k === 't') { e.preventDefault(); handleSelectTool('text'); }
+      else if (e.key === 'Escape') { handleEditStamp(null); setTool('select'); setSelectedStampId(null); }
+    } else if (e.key === 'Escape') {
+      handleEditStamp(null);
+      setTool('select');
+      setSelectedStampId(null);
     }
-    else if (e.key === 'Escape') { setTool('auto'); setSelectedStampId(null); }
   };
+
   useEffect(() => {
     const listener = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
   }, []);
-
-  const visibleActionable = fields.filter((f) => isActionField(f) && f.status !== 'dismissed');
 
   return (
     <div
@@ -377,14 +336,39 @@ export function App() {
       }}
     >
       <TopBar
-        fileName={fileName} hasDocument={Boolean(pdfDoc)} isScanning={isScanning} scanProgressText={scanProgressText}
-        totalSigFields={visibleActionable.length} signedSigFields={visibleActionable.filter((f) => f.status === 'signed').length}
-        totalStamps={stamps.length} activeSignature={activeSignature} activeInitials={activeInitials} tool={tool} zoom={zoom}
-        canUndo={history.length > 0} isSaving={isSaving}
-        onOpenPdf={() => void handleOpenPdfDialog()} onSavePdf={() => void handleSavePdf()}
-        onOpenSignatureStudio={(mode) => openStudio(mode ?? 'signature')} onOpenSettings={() => setShowSettings(true)}
-        onRescan={() => { if (pdfDoc) { setFields([]); void runFieldDetection(pdfDoc, pages.length, settings); } }}
-        onSetTool={setTool} onZoomChange={setZoom} onUndo={handleUndo} onJumpNext={handleJumpNext}
+        fileName={fileName}
+        hasDocument={Boolean(pdfDoc)}
+        isDesktop={api.isElectron}
+        totalStamps={stamps.length}
+        activeSignature={activeSignature}
+        activeInitials={activeInitials}
+        tool={tool}
+        zoom={zoom}
+        canUndo={history.length > 0}
+        isSaving={isSaving}
+        onOpenPdf={() => void handleOpenPdfDialog()}
+        onSavePdf={() => void handleSavePdf()}
+        onOpenSignatureStudio={(mode) => openStudio(mode ?? 'signature')}
+        onOpenSettings={() => setShowSettings(true)}
+        onCheckUpdates={api.isElectron ? () => {
+          setDismissedUpdateVersion(null);
+          void api.checkForUpdates?.().then((st) => {
+            if (!st) return;
+            setUpdateState(st);
+            if (st.phase === 'not-available') {
+              pushToast({ tone: 'info', title: 'You are up to date', description: `Yellowtab v${st.currentVersion} is the latest version.` });
+            } else if (st.phase === 'unsupported') {
+              pushToast({ tone: 'info', title: 'Updates unavailable', description: st.error || 'Auto-updates run in packaged builds.' });
+            } else if (st.phase === 'error') {
+              pushToast({ tone: 'error', title: 'Update check failed', description: st.error || 'Could not reach update server.' });
+            }
+          });
+        } : undefined}
+        onToggleFullscreen={api.isElectron ? () => { void api.toggleFullscreen?.(); } : undefined}
+        onQuitApp={api.isElectron ? () => { void api.quitApp?.(); } : undefined}
+        onSelectTool={handleSelectTool}
+        onZoomChange={setZoom}
+        onUndo={handleUndo}
       />
 
       <UpdateBanner
@@ -397,18 +381,25 @@ export function App() {
 
       {pdfDoc ? (
         <PdfWorkspace
-          doc={pdfDoc} pages={pages} zoom={zoom} fields={fields} stamps={stamps}
-          activeFieldId={activeFieldId} selectedStampId={selectedStampId} tool={tool}
-          defaultDateFormat={settings.defaultDateFormat} isScanning={isScanning}
-          onClickHotspot={(f) => stampHotspot(f, activeSignature, activeInitials)}
-          onDismissHotspot={(id) => { pushHistory(); setFields((p) => p.map((f) => (f.id === id ? { ...f, status: 'dismissed' } : f))); }}
-          onUpdateField={(id, patch) => setFields((p) => p.map((f) => (f.id === id ? { ...f, ...patch } : f)))}
-          onSelectStamp={setSelectedStampId}
+          doc={pdfDoc}
+          pages={pages}
+          zoom={zoom}
+          stamps={stamps}
+          selectedStampId={selectedStampId}
+          editingStampId={editingStampId}
+          tool={tool}
+          defaultDateFormat={settings.defaultDateFormat}
+          onSelectStamp={(id) => {
+            if (editingStampId && editingStampId !== id) handleEditStamp(null);
+            setSelectedStampId(id);
+          }}
+          onEditStamp={handleEditStamp}
           onUpdateStamp={(id, patch) => setStamps((p) => p.map((s) => (s.id === id ? { ...s, ...patch } : s)))}
           onBeginTransform={pushHistory}
-          onDeleteStamp={handleDeleteStamp} onManualPlace={handleManualPlace}
-          onJumpToField={jumpToField} onJumpNext={handleJumpNext} onSavePdf={() => void handleSavePdf()}
-          onRescan={() => { setFields([]); void runFieldDetection(pdfDoc, pages.length, settings); }}
+          onDeleteStamp={handleDeleteStamp}
+          onManualPlace={handleManualPlace}
+          onJumpToStamp={handleJumpToStamp}
+          onCancelTool={() => setTool('select')}
           scrollContainerRef={scrollContainerRef}
         />
       ) : (
@@ -432,6 +423,10 @@ export function App() {
             const nextInitId = kind === 'initials' ? id : (settings.activeInitialsId ?? activeInitials?.id ?? null);
             setSettings((p) => ({ ...p, activeSignatureId: nextSigId, activeInitialsId: nextInitId }));
             await api.saveSignatures(signatures, nextSigId, nextInitId);
+            if (pendingToolAfterAsset === kind) {
+              setPendingToolAfterAsset(null);
+              setTool(kind);
+            }
           }}
           onSaveSignature={async (newAsset) => {
             const kind: AssetKind = newAsset.assetKind ?? 'signature';
@@ -446,12 +441,9 @@ export function App() {
               title: `Saved "${newAsset.name}"`,
               description: kind === 'initials' ? 'Transparent initials saved to your local vault.' : 'Transparent signature saved to your local vault.',
             });
-            if (pendingFieldAfterAsset) {
-              const t = pendingFieldAfterAsset;
-              setPendingFieldAfterAsset(null);
-              const sigArg = kind === 'signature' ? newAsset : activeSignature;
-              const initArg = kind === 'initials' ? newAsset : activeInitials;
-              window.setTimeout(() => stampHotspot(t, sigArg, initArg), 80);
+            if (pendingToolAfterAsset === kind) {
+              setPendingToolAfterAsset(null);
+              setTool(kind);
             }
           }}
           onDeleteSignature={async (id) => {
@@ -464,7 +456,7 @@ export function App() {
             setSettings((p) => ({ ...p, activeSignatureId: nextSigId, activeInitialsId: nextInitId }));
             await api.saveSignatures(next, nextSigId, nextInitId);
           }}
-          onClose={() => { setShowSigStudio(false); setPendingFieldAfterAsset(null); }}
+          onClose={() => { setShowSigStudio(false); setPendingToolAfterAsset(null); }}
         />
       )}
 
@@ -474,13 +466,9 @@ export function App() {
           isDesktop={api.isElectron}
           updateState={updateState}
           onSave={async (next) => {
-            const detectionChanged =
-              next.autoDetectOnLoad !== settings.autoDetectOnLoad ||
-              next.enableOcrFallback !== settings.enableOcrFallback ||
-              next.detectionThreshold !== settings.detectionThreshold;
-            setSettings(next); await api.saveSettings(next);
+            setSettings(next);
+            await api.saveSettings(next);
             pushToast({ tone: 'success', title: 'Preferences saved', description: 'Your preferences have been updated.' });
-            if (pdfDoc && detectionChanged) { setFields([]); void runFieldDetection(pdfDoc, pages.length, next); }
           }}
           onCheckUpdates={() => {
             setDismissedUpdateVersion(null);

@@ -1,5 +1,5 @@
 import type { InkColorPreset } from '../types';
-import { buildIntegralImage, clamp, queryBoxSum } from './scanPreprocessor';
+import { buildIntegralImage, clamp, queryBoxSum } from './mathUtils';
 
 export interface ExtractSignatureOptions {
   sensitivity?: number;

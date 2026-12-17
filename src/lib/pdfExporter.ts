@@ -55,7 +55,7 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
       page.drawImage(png, { ...pos, width: drawW, height: drawH, rotate: degrees(drawAngle) });
     } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
       const text = stamp.text.trim();
-      const base = Math.max(8, Math.min(22, (stamp.fontSizeRatio ?? 0.0145) * m.vh));
+      const base = Math.max(7, Math.min(32, (stamp.fontSizeRatio ?? 0.0145) * m.vh));
       const measured = font.widthOfTextAtSize(text, base);
       const size = Math.max(7.5, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
       page.drawText(text, { ...m.atRotated(2, Math.max(2, (m.height - size) * 0.28), rotDeg), size, font, color: parseHex(stamp.fontColor), rotate: degrees(drawAngle) });

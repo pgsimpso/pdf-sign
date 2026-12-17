@@ -8,31 +8,16 @@ directories:
 
 files:
   - dist/**/*
-  - "!dist/tessdata/**"
   - dist-electron/**/*
   - package.json
 
 extraResources:
-  - from: public/tessdata
-    to: tessdata
   - from: build/icon.ico
     to: icon.ico
   - from: build/icon.png
     to: icon.png
 
 asar: true
-asarUnpack:
-  - node_modules/tesseract.js/**/*
-  - node_modules/tesseract.js-core/**/*
-  - node_modules/node-fetch/**/*
-  - node_modules/wasm-feature-detect/**/*
-  - node_modules/zlibjs/**/*
-  - node_modules/bmp-js/**/*
-  - node_modules/is-url/**/*
-  - node_modules/regenerator-runtime/**/*
-  - node_modules/whatwg-url/**/*
-  - node_modules/tr46/**/*
-  - node_modules/webidl-conversions/**/*
 
 # GitHub Releases auto-update feed (update owner/repo to match your GitHub repository)
 publish:

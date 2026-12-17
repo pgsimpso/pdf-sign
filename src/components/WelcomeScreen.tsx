@@ -11,9 +11,9 @@ interface WelcomeScreenProps {
 }
 
 const STEPS = [
-  ['01', 'Extract once.', 'Save transparent signatures and initials locally.'],
-  ['02', 'Detect on load.', 'Surface signature, initial, and paired date hotspots.'],
-  ['03', 'Stamp & save.', 'One click stamps your signature, initials, or date.'],
+  ['01', 'Save once.', 'Store transparent signatures and initials locally.'],
+  ['02', 'Fill anywhere.', 'Place signatures, initials, dates, or custom text on any page.'],
+  ['03', 'Export cleanly.', 'Save a sharp PDF with original text and vectors intact.'],
 ];
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
@@ -31,9 +31,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         <div className="lg:col-span-7 space-y-8">
           <div className="space-y-3">
             <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-700">Yellowtab</div>
-            <h1 className="text-4xl font-semibold text-slate-950 tracking-[-0.025em] leading-[1.1]">Click-to-Sign PDFs</h1>
+            <h1 className="text-4xl font-semibold text-slate-950 tracking-[-0.025em] leading-[1.1]">Fill &amp; Sign PDFs</h1>
             <p className="text-[15px] text-slate-500 leading-relaxed max-w-md pt-0.5">
-              Vision and ML detect signature blanks and paired date lines on load.
+              Drop in any PDF to place your signature, initials, date, or custom text right where you need it.
             </p>
           </div>
 
@@ -62,7 +62,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               <span>Try Sample</span>
               <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             </button>
-            <span className="text-xs text-slate-400">2-page contract with paired signature &amp; date fields</span>
+            <span className="text-xs text-slate-400">2-page sample agreement to fill and sign</span>
           </div>
         </div>
 

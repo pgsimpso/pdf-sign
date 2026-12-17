@@ -1,18 +1,17 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  FolderOpen, Save, PenTool, Calendar, Type, MousePointerClick, CaseSensitive,
-  ZoomIn, ZoomOut, Settings, ScanSearch, Undo2, Loader2,
+  Menu, FolderOpen, Save, PenTool, Calendar, Type, CaseSensitive,
+  ZoomIn, ZoomOut, RotateCcw, Maximize2, Settings, RefreshCw, LogOut, Undo2, Loader2,
 } from 'lucide-react';
 import type { SignatureAsset } from '../types';
 import type { PlacementTool } from './PageOverlay';
 
+export type ActivePlacementTool = Exclude<PlacementTool, 'select'>;
+
 interface TopBarProps {
   fileName: string | null;
   hasDocument: boolean;
-  isScanning: boolean;
-  scanProgressText: string;
-  totalSigFields: number;
-  signedSigFields: number;
+  isDesktop: boolean;
   totalStamps: number;
   activeSignature: SignatureAsset | null;
   activeInitials: SignatureAsset | null;
@@ -24,31 +23,154 @@ interface TopBarProps {
   onSavePdf: () => void;
   onOpenSignatureStudio: (mode?: 'signature' | 'initials') => void;
   onOpenSettings: () => void;
-  onRescan: () => void;
-  onSetTool: (tool: PlacementTool) => void;
+  onCheckUpdates?: () => void;
+  onToggleFullscreen?: () => void;
+  onQuitApp?: () => void;
+  onSelectTool: (tool: ActivePlacementTool) => void;
   onZoomChange: (next: number) => void;
   onUndo: () => void;
-  onJumpNext: () => void;
 }
 
-const TOOLS: Array<{ id: PlacementTool; label: string; title: string; Icon: React.FC<{ className?: string }> }> = [
-  { id: 'auto', label: 'Auto Sign', title: 'Click detected hotspots to sign or initial', Icon: MousePointerClick },
-  { id: 'signature', label: '+ Sign', title: 'Place signature anywhere manually', Icon: PenTool },
-  { id: 'initials', label: '+ Initial', title: 'Place initials anywhere manually', Icon: CaseSensitive },
-  { id: 'date', label: '+ Date', title: 'Place editable date anywhere', Icon: Calendar },
-  { id: 'text', label: '+ Text', title: 'Place custom text anywhere', Icon: Type },
+const TOOLS: Array<{ id: ActivePlacementTool; label: string; title: string; Icon: React.FC<{ className?: string }> }> = [
+  { id: 'signature', label: 'Sign', title: 'Place signature (S)', Icon: PenTool },
+  { id: 'initials', label: 'Initial', title: 'Place initials (I)', Icon: CaseSensitive },
+  { id: 'date', label: 'Date', title: 'Place date (D)', Icon: Calendar },
+  { id: 'text', label: 'Text', title: 'Place custom text (T)', Icon: Type },
 ];
 
+const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+const MOD = IS_MAC ? '⌘' : 'Ctrl+';
+
+const MENU_ITEM_CLS =
+  'w-full px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 text-left transition';
+
 export const TopBar: React.FC<TopBarProps> = ({
-  fileName, hasDocument, isScanning, scanProgressText, totalSigFields, signedSigFields, totalStamps,
-  activeSignature, activeInitials, tool, zoom, canUndo, isSaving, onOpenPdf, onSavePdf, onOpenSignatureStudio,
-  onOpenSettings, onRescan, onSetTool, onZoomChange, onUndo, onJumpNext,
+  fileName, hasDocument, isDesktop, totalStamps, activeSignature, activeInitials, tool, zoom,
+  canUndo, isSaving, onOpenPdf, onSavePdf, onOpenSignatureStudio, onOpenSettings,
+  onCheckUpdates, onToggleFullscreen, onQuitApp, onSelectTool, onZoomChange, onUndo,
 }) => {
-  const allSigned = totalSigFields > 0 && signedSigFields >= totalSigFields;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const runAction = (fn?: () => void) => {
+    setMenuOpen(false);
+    fn?.();
+  };
+
+  const zoomOut = () => onZoomChange(Math.max(0.6, Number((zoom - 0.15).toFixed(2))));
+  const zoomIn = () => onZoomChange(Math.min(2.2, Number((zoom + 0.15).toFixed(2))));
 
   return (
-    <header className="h-14 shrink-0 bg-[#152238] text-white px-5 flex items-center justify-between gap-4 z-30 overflow-hidden">
-      <div className="flex items-center gap-4 shrink-0">
+    <header className="relative h-14 shrink-0 bg-[#152238] text-white px-5 flex items-center justify-between gap-4 z-30">
+      <div className="flex items-center gap-3.5 shrink-0">
+        <div ref={menuRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label="Menu"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="Menu"
+            className={`p-1.5 -ml-1 rounded-md transition ${
+              menuOpen
+                ? 'bg-white/[0.15] text-white'
+                : 'text-slate-300 hover:text-white hover:bg-white/[0.08]'
+            }`}
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+
+          {menuOpen && (
+            <div
+              role="menu"
+              aria-label="Application menu"
+              className="absolute left-0 top-full mt-2 w-56 rounded-xl bg-white text-slate-800 shadow-xl ring-1 ring-slate-950/10 py-1.5 z-50"
+            >
+              <button type="button" role="menuitem" onClick={() => runAction(onOpenPdf)} className={MENU_ITEM_CLS}>
+                <FolderOpen className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>Open PDF</span>
+                <span data-shortcut={`${MOD}O`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+              <button type="button" role="menuitem" disabled={!hasDocument || isSaving} onClick={() => runAction(onSavePdf)} className={MENU_ITEM_CLS}>
+                <Save className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Save PDF</span>
+                <span data-shortcut={`${MOD}S`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+
+              <div className="my-1.5 border-t border-slate-100" />
+
+              <button type="button" role="menuitem" disabled={!hasDocument || !canUndo} onClick={() => runAction(onUndo)} className={MENU_ITEM_CLS}>
+                <Undo2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Undo</span>
+                <span data-shortcut={`${MOD}Z`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+              <button type="button" role="menuitem" disabled={!hasDocument} onClick={() => runAction(zoomIn)} className={MENU_ITEM_CLS}>
+                <ZoomIn className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Zoom In</span>
+                <span data-shortcut={`${MOD}+`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+              <button type="button" role="menuitem" disabled={!hasDocument} onClick={() => runAction(zoomOut)} className={MENU_ITEM_CLS}>
+                <ZoomOut className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Zoom Out</span>
+                <span data-shortcut={`${MOD}-`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+              <button type="button" role="menuitem" disabled={!hasDocument} onClick={() => runAction(() => onZoomChange(1))} className={MENU_ITEM_CLS}>
+                <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Reset Zoom</span>
+                <span data-shortcut={`${MOD}0`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+              </button>
+              {isDesktop && onToggleFullscreen && (
+                <button type="button" role="menuitem" onClick={() => runAction(onToggleFullscreen)} className={MENU_ITEM_CLS}>
+                  <Maximize2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>Fullscreen</span>
+                  <span data-shortcut={IS_MAC ? '⌃⌘F' : 'F11'} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+                </button>
+              )}
+
+              <div className="my-1.5 border-t border-slate-100" />
+
+              <button type="button" role="menuitem" onClick={() => runAction(onOpenSettings)} className={MENU_ITEM_CLS}>
+                <Settings className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>Settings</span>
+              </button>
+              {isDesktop && onCheckUpdates && (
+                <button type="button" role="menuitem" onClick={() => runAction(onCheckUpdates)} className={MENU_ITEM_CLS}>
+                  <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>Check Updates</span>
+                </button>
+              )}
+              {isDesktop && onQuitApp && (
+                <>
+                  <div className="my-1.5 border-t border-slate-100" />
+                  <button type="button" role="menuitem" onClick={() => runAction(onQuitApp)} className={MENU_ITEM_CLS}>
+                    <LogOut className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>Quit</span>
+                    <span data-shortcut={IS_MAC ? '⌘Q' : 'Alt+F4'} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center gap-2.5 shrink-0">
           <div className="w-7 h-7 rounded-md bg-sign-gold text-slate-950 flex items-center justify-center">
             <PenTool className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -62,7 +184,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {fileName && (
-          <span className="hidden 2xl:inline text-xs text-slate-400 truncate max-w-[180px]" title={fileName}>{fileName}</span>
+          <span className="hidden 2xl:inline text-xs text-slate-400 truncate max-w-[200px]" title={fileName}>{fileName}</span>
         )}
       </div>
 
@@ -73,60 +195,30 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 key={id}
                 type="button"
-                onClick={() => onSetTool(id)}
+                onClick={() => onSelectTool(id)}
                 title={title}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition ${
                   tool === id
-                    ? id === 'auto' ? 'bg-sign-gold text-slate-950 font-semibold' : id === 'initials' ? 'bg-violet-500 text-white font-semibold' : 'bg-white text-slate-950 font-semibold'
+                    ? id === 'signature'
+                      ? 'bg-sign-gold text-slate-950 font-semibold'
+                      : id === 'initials'
+                        ? 'bg-violet-500 text-white font-semibold'
+                        : 'bg-white text-slate-950 font-semibold'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden xl:inline">{label}</span>
+                <span className="hidden sm:inline">{label}</span>
               </button>
             ))}
           </div>
 
-          {isScanning ? (
-            <div className="inline-flex items-center gap-1.5 text-amber-300 text-xs font-medium whitespace-nowrap shrink-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span className="hidden lg:inline">{scanProgressText || 'Scanning…'}</span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={totalSigFields > 0 && !allSigned ? onJumpNext : onRescan}
-              className="inline-flex items-center gap-2 px-2 py-1 rounded-md text-xs font-medium text-slate-200 hover:bg-white/[0.08] whitespace-nowrap shrink-0 transition"
-              title={allSigned ? 'All detected fields completed' : totalSigFields > 0 ? 'Jump to next unsigned or uninitialed field' : 'Re-run Vision/ML field detection'}
-            >
-              {allSigned ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="text-emerald-300 font-semibold">All Done</span>
-                </>
-              ) : totalSigFields > 0 ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                  <span>
-                    <strong className="text-white font-semibold">{`${signedSigFields}/${totalSigFields}`}</strong>{' '}
-                    <span className="text-slate-400">Done</span>
-                  </span>
-                </>
-              ) : (
-                <>
-                  <ScanSearch className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="hidden lg:inline text-slate-300">Re-scan</span>
-                </>
-              )}
-            </button>
-          )}
-
           <div className="hidden lg:inline-flex items-center gap-0.5 shrink-0 text-slate-300">
-            <button type="button" onClick={() => onZoomChange(Math.max(0.6, Number((zoom - 0.15).toFixed(2))))} className="p-1 hover:text-white hover:bg-white/[0.08] rounded transition" title="Zoom out" aria-label="Zoom out">
+            <button type="button" onClick={zoomOut} className="p-1 hover:text-white hover:bg-white/[0.08] rounded transition" title="Zoom out" aria-label="Zoom out">
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
             <span className="px-1.5 text-[11px] font-mono text-slate-300 w-10 text-center whitespace-nowrap">{Math.round(zoom * 100)}%</span>
-            <button type="button" onClick={() => onZoomChange(Math.min(2.2, Number((zoom + 0.15).toFixed(2))))} className="p-1 hover:text-white hover:bg-white/[0.08] rounded transition" title="Zoom in" aria-label="Zoom in">
+            <button type="button" onClick={zoomIn} className="p-1 hover:text-white hover:bg-white/[0.08] rounded transition" title="Zoom in" aria-label="Zoom in">
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -176,7 +268,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             disabled={isSaving}
             onClick={onSavePdf}
             title="Save signed PDF (Ctrl+S)"
-            className={`ml-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition whitespace-nowrap shrink-0 ${allSigned || totalStamps > 0 ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-sign-gold hover:bg-sign-goldHover text-slate-950'} disabled:opacity-50`}
+            className={`ml-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition whitespace-nowrap shrink-0 ${totalStamps > 0 ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-sign-gold hover:bg-sign-goldHover text-slate-950'} disabled:opacity-50`}
           >
             {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
             <span>Save PDF</span>

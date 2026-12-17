@@ -1,21 +1,18 @@
-# Yellowtab — Cross-Platform Click-to-Sign PDF Desktop App
+# Yellowtab — Cross-Platform Fill & Sign PDF Desktop App
 
-Yellowtab brings DocuSign's guided click-to-sign experience to **any arbitrary PDF** — contracts, NDAs, leases, forms, and scanned PDFs — with local auto-extracted transparent signatures and Vision/ML hotspot detection.
+Yellowtab makes it fast and simple to fill out and sign **any PDF** — contracts, NDAs, leases, forms, and scanned PDFs — with locally saved transparent signatures, initials, dates, and custom text.
 
 ## Key Features
 
-- **Auto-Extract & Persist Transparent Signatures**:
+- **Auto-Extract & Persist Transparent Signatures & Initials**:
   - Upload any photo, scan, or screenshot of your signature on paper (or dark-mode screen).
   - Adaptive 2-pass local illumination removal strips uneven lighting and shadows, preserves smooth anti-aliased ink with zero white halo, despeckles noise, and tightly auto-crops to transparent PNG.
-  - Fine-tune ink finish (`Original Ink`, `Ink Black`, `Classic Blue`, `Executive Navy`), background sensitivity, and stroke weight — or draw directly on a velocity-weighted signature pad.
-  - Persists your signature vault locally in the OS application data directory (`userData/yellowtab-vault`) across launches.
-- **100% Local Offline Vision/ML Signature & Paired Date Detection on Load**:
-  - **Built-in Offline Local Vision + ML Engine**: Runs strictly locally on standard laptop CPUs with zero cloud calls or API keys. Combines pixel-level horizontal rule & whitespace analysis, PDF text & native AcroForm inspection, automatic local neural OCR fallback (`Tesseract.js`) for scanned/image-only PDFs, a 16-feature Multi-Layer Perceptron (`MLP`) classifier, and bipartite spatial pairing to match each signature blank to its paired date blank (supporting side-by-side rows, stacked vertical blocks, and multi-party columns while ignoring distractors like *Printed Name*, *Title*, or already-filled dates).
-- **DocuSign Click-to-Sign UX & Lossless Save**:
-  - Guided floating yellow **Start / Next** flag jumps directly to each unsigned signature blank.
-  - Hovering a golden **Sign** hotspot highlights its paired **Date** blank with a visual link.
-  - **One click** stamps your transparent signature cleanly onto the baseline AND inserts an inline-editable today's date (click the date to edit text, pick a date, or switch formats).
-  - Drag to reposition, corner-drag to resize, undo (`Ctrl/Cmd+Z`), manual placement (`+ Sign`, `+ Date`, `+ Text`), and lossless PDF export (`pdf-lib`, `Ctrl/Cmd+S`) that preserves original vectors and selectable text.
+  - Fine-tune ink finish (`Original Ink`, `Ink Black`, `Classic Blue`, `Executive Navy`), background sensitivity, and stroke weight — or draw directly on a velocity-weighted pad, or type styled initials.
+  - Persists your vault locally in the OS application data directory (`userData/yellowtab-vault`) across launches.
+- **Simple Form Filling & Lossless Save**:
+  - Four focused tools right in the toolbar (with single-key shortcuts): **Sign** (`S`), **Initial** (`I`), **Date** (`D`), and **Text** (`T`).
+  - Click anywhere on any page to place an item; custom text opens immediately for inline typing, and dates include a quick picker and format presets.
+  - Drag to reposition, corner-drag to resize, rotate to match tilted scans, adjust text size (`A−` / `A+`), undo (`Ctrl/Cmd+Z`), and export a lossless PDF (`pdf-lib`, `Ctrl/Cmd+S`) that preserves original vectors and selectable text.
 
 ## Scripts
 

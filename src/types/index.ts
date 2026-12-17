@@ -1,9 +1,6 @@
 export interface NormalizedRect { x: number; y: number; width: number; height: number; }
 export type InkColorPreset = 'original' | 'black' | 'blue' | 'navy';
-export type FieldKind = 'signature' | 'initials' | 'date';
 export type AssetKind = 'signature' | 'initials';
-export type FieldSource = 'acroform' | 'vision-ml' | 'vision-ocr';
-export type FieldStatus = 'pending' | 'signed' | 'dismissed';
 export type DateFormatOption = 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY' | 'DD/MM/YYYY';
 
 export interface SignatureAsset {
@@ -12,21 +9,16 @@ export interface SignatureAsset {
   assetKind?: AssetKind;
 }
 
-export interface DetectedField {
-  id: string; pageIndex: number; kind: FieldKind; rect: NormalizedRect;
-  baselineY: number; rotation?: number; confidence: number; source: FieldSource;
-  labelText?: string; pairedFieldId?: string; dateFormatHint?: DateFormatOption; status: FieldStatus;
-}
-
 export interface PlacedStamp {
   id: string; pageIndex: number; kind: 'signature' | 'initials' | 'date' | 'text'; rect: NormalizedRect;
-  rotation?: number; fieldId?: string; pairedStampId?: string; signatureId?: string; signatureDataUrl?: string;
+  rotation?: number; signatureId?: string; signatureDataUrl?: string;
   text?: string; fontSizeRatio?: number; fontColor?: string;
 }
 
 export interface AppSettings {
-  defaultDateFormat: DateFormatOption; autoDetectOnLoad: boolean; enableOcrFallback: boolean;
-  detectionThreshold: number; activeSignatureId: string | null; activeInitialsId?: string | null;
+  defaultDateFormat: DateFormatOption;
+  activeSignatureId: string | null;
+  activeInitialsId?: string | null;
   autoCheckUpdates: boolean;
 }
 
@@ -59,8 +51,6 @@ export interface PersistedStore { signatures: SignatureAsset[]; settings: AppSet
 export interface PdfPageInfo { pageIndex: number; width: number; height: number; rotation: number; }
 export interface OpenPdfResult { filePath: string; fileName: string; bytes: Uint8Array; }
 export interface SavePdfResult { saved: boolean; filePath?: string; error?: string; }
-export interface LocalOcrWord { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number }; }
-export interface LocalOcrResponse { ok: boolean; words?: LocalOcrWord[]; error?: string; }
 
 export interface DesktopApi {
   isElectron: boolean;
@@ -72,11 +62,13 @@ export interface DesktopApi {
   loadStore: () => Promise<PersistedStore>;
   saveSignatures: (signatures: SignatureAsset[], activeSignatureId: string | null, activeInitialsId?: string | null) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
-  runLocalOcr?: (pngDataUrl: string) => Promise<LocalOcrResponse>;
   getUpdateState?: () => Promise<UpdateState | null>;
   checkForUpdates?: () => Promise<UpdateState | null>;
   downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   installUpdate?: () => Promise<void>;
+  toggleFullscreen?: () => Promise<void>;
+  toggleDevTools?: () => Promise<void>;
+  quitApp?: () => Promise<void>;
   onUpdateStateChange?: (listener: (state: UpdateState) => void) => () => void;
 }
 

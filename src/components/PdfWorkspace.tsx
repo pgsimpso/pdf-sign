@@ -1,11 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
-import { ArrowRight, Check, PanelLeftClose, PanelLeftOpen, Save, ScanSearch } from 'lucide-react';
-import type { DetectedField, PdfPageInfo } from '../types';
-import { PageOverlay, type PageOverlayProps } from './PageOverlay';
+import { PanelLeftClose, PanelLeftOpen, Trash2, X } from 'lucide-react';
+import type { PdfPageInfo, PlacedStamp } from '../types';
+import { PageOverlay, type PageOverlayProps, type PlacementTool } from './PageOverlay';
 
 type SharedOverlayProps = Omit<PageOverlayProps, 'pageIndex' | 'pageWidthPx' | 'pageHeightPx'>;
-type FieldFilter = 'all' | 'signature' | 'initials';
+
+const TOOL_LABELS: Record<Exclude<PlacementTool, 'select'>, string> = {
+  signature: 'Signature',
+  initials: 'Initials',
+  date: 'Date',
+  text: 'Text',
+};
+
+const stampLabel = (stamp: PlacedStamp): string => {
+  if (stamp.kind === 'signature') return 'Signature';
+  if (stamp.kind === 'initials') return 'Initials';
+  if (stamp.kind === 'date') return stamp.text?.trim() || 'Date';
+  return stamp.text?.trim() || 'Custom Text';
+};
 
 const PdfPageView: React.FC<
   SharedOverlayProps & {
@@ -91,11 +104,8 @@ interface PdfWorkspaceProps extends SharedOverlayProps {
   doc: pdfjsLib.PDFDocumentProxy;
   pages: PdfPageInfo[];
   zoom: number;
-  isScanning: boolean;
-  onJumpToField: (field: DetectedField) => void;
-  onJumpNext: () => void;
-  onSavePdf: () => void;
-  onRescan: () => void;
+  onJumpToStamp: (stamp: PlacedStamp) => void;
+  onCancelTool: () => void;
   scrollContainerRef: React.RefObject<HTMLDivElement>;
 }
 
@@ -107,30 +117,17 @@ const onActivate = (fn: () => void) => (e: React.KeyboardEvent) => {
 };
 
 export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
-  doc, pages, zoom, isScanning, onJumpToField, onJumpNext, onSavePdf, onRescan, scrollContainerRef, ...overlay
+  doc, pages, zoom, onJumpToStamp, onCancelTool, scrollContainerRef, ...overlay
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [filter, setFilter] = useState<FieldFilter>('all');
 
-  const visible = overlay.fields.filter((f) => f.status !== 'dismissed');
-  const sigs = visible.filter((f) => f.kind === 'signature');
-  const inits = visible.filter((f) => f.kind === 'initials');
-  const actionable = visible.filter((f) => f.kind === 'signature' || f.kind === 'initials');
-  const showFilterBar = sigs.length > 0 && inits.length > 0;
-
-  const baseSidebarFields = [
-    ...actionable,
-    ...visible.filter((f) => f.kind === 'date' && !f.pairedFieldId),
-  ].sort((a, b) => (a.pageIndex !== b.pageIndex ? a.pageIndex - b.pageIndex : a.baselineY - b.baselineY));
-
-  const sidebarFields =
-    filter === 'all' || !showFilterBar
-      ? baseSidebarFields
-      : baseSidebarFields.filter((f) => f.kind === filter);
-
-  const pendingActionable = actionable.filter((f) => f.status === 'pending');
-  const completedActionable = actionable.length - pendingActionable.length;
-  const allCompleted = actionable.length > 0 && pendingActionable.length === 0;
+  const sortedStamps = [...overlay.stamps].sort((a, b) =>
+    a.pageIndex !== b.pageIndex
+      ? a.pageIndex - b.pageIndex
+      : a.rect.y !== b.rect.y
+        ? a.rect.y - b.rect.y
+        : a.rect.x - b.rect.x
+  );
 
   const scrollToPage = (idx: number) =>
     scrollContainerRef.current?.querySelector(`[data-page-index="${idx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -142,91 +139,59 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
           <div className="flex-1 overflow-y-auto px-5 py-6 space-y-8">
             <section className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Detected Fields</h2>
+                <div className="flex items-baseline gap-2">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Placed Items</h2>
+                  {sortedStamps.length > 0 && (
+                    <span className="text-[11px] font-mono text-slate-400">{sortedStamps.length}</span>
+                  )}
+                </div>
                 <button type="button" onClick={() => setSidebarOpen(false)} className="p-1 -mr-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition" title="Collapse sidebar" aria-label="Collapse sidebar">
                   <PanelLeftClose className="w-4 h-4" />
                 </button>
               </div>
 
-              {showFilterBar && (
-                <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-200/70 p-0.5">
-                  {([['all', 'All'], ['signature', 'Sign'], ['initials', 'Initial']] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setFilter(key)}
-                      className={`py-1 rounded-md text-[11px] font-semibold transition ${
-                        filter === key
-                          ? key === 'initials' ? 'bg-violet-600 text-white shadow-sm' : 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              {sortedStamps.length === 0 ? (
+                <div data-empty-state="placed-items" className="py-3">
+                  <p className="text-xs font-medium text-slate-500">No items placed yet.</p>
                 </div>
-              )}
-
-              {visible.length === 0 ? (
-                isScanning ? (
-                  <p className="py-3 text-xs font-medium text-slate-500">Scanning pages…</p>
-                ) : (
-                  <div data-empty-state="detected-fields" className="py-3 space-y-3">
-                    <p className="text-xs font-medium text-slate-500">No signature blanks found.</p>
-                    <button type="button" onClick={onRescan} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-200/75 hover:bg-slate-200 text-xs font-semibold text-slate-800 transition">
-                      <ScanSearch className="w-3.5 h-3.5" />
-                      Re-scan
-                    </button>
-                  </div>
-                )
               ) : (
                 <ul role="list" className="space-y-1 -mx-2 max-h-[46vh] overflow-y-auto pr-1">
-                  {sidebarFields.map((field, idx) => {
-                    const isSig = field.kind === 'signature';
-                    const isInit = field.kind === 'initials';
-                    const isSigned = field.status === 'signed';
-                    const isFocused = (isSig || isInit) && field.id === overlay.activeFieldId;
-                    const paired = isSig && field.pairedFieldId ? visible.some((f) => f.id === field.pairedFieldId) : false;
+                  {sortedStamps.map((stamp) => {
+                    const isSelected = stamp.id === overlay.selectedStampId;
+                    const dotColor =
+                      stamp.kind === 'signature'
+                        ? 'bg-amber-500'
+                        : stamp.kind === 'initials'
+                          ? 'bg-violet-500'
+                          : stamp.kind === 'date'
+                            ? 'bg-sky-500'
+                            : 'bg-slate-500';
                     return (
                       <li
-                        key={field.id}
+                        key={stamp.id}
                         tabIndex={0}
-                        onClick={() => onJumpToField(field)}
-                        onKeyDown={onActivate(() => onJumpToField(field))}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition flex items-start gap-2.5 ${
-                          isFocused && !isSigned
-                            ? isInit ? 'bg-violet-100/80' : 'bg-amber-100/80'
-                            : 'hover:bg-slate-200/55'
+                        onClick={() => onJumpToStamp(stamp)}
+                        onKeyDown={onActivate(() => onJumpToStamp(stamp))}
+                        className={`group w-full text-left px-2.5 py-1.5 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition flex items-center gap-2.5 ${
+                          isSelected ? 'bg-blue-100/80' : 'hover:bg-slate-200/55'
                         }`}
                       >
-                        <span
-                          className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
-                            isSigned
-                              ? 'bg-emerald-500'
-                              : isInit
-                                ? isFocused ? 'bg-violet-600' : 'bg-violet-400'
-                                : !isSig
-                                  ? 'bg-sky-400'
-                                  : isFocused ? 'bg-amber-500' : 'bg-amber-400'
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className={`text-[12.5px] truncate ${isSigned ? 'font-medium text-slate-500 line-through decoration-slate-300' : isSig || isInit ? 'font-semibold text-slate-900' : 'font-medium text-slate-700'}`}>
-                              {field.labelText || (isSig ? `Signature #${idx + 1}` : isInit ? `Initial #${idx + 1}` : 'Date')}
-                            </span>
-                            <span className="text-[11px] font-mono text-slate-400 shrink-0">p.{field.pageIndex + 1}</span>
-                          </div>
-                          {(isSig || isInit) && (
-                            <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                              {isSigned
-                                ? isInit ? 'Initialed' : 'Signed'
-                                : isInit
-                                  ? `Initial · ${Math.round(field.confidence * 100)}%`
-                                  : `${paired ? 'Paired date · ' : ''}${Math.round(field.confidence * 100)}%`}
-                            </div>
-                          )}
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                        <div className="min-w-0 flex-1 flex items-baseline justify-between gap-2">
+                          <span className="text-[12.5px] font-medium text-slate-800 truncate">
+                            {stampLabel(stamp)}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400 shrink-0">p.{stamp.pageIndex + 1}</span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); overlay.onDeleteStamp(stamp.id); }}
+                          title="Remove item"
+                          aria-label="Remove item"
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-600 transition shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </li>
                     );
                   })}
@@ -241,8 +206,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               </div>
               <ul role="list" className="space-y-0.5 -mx-2">
                 {pages.map((p) => {
-                  const pAction = actionable.filter((f) => f.pageIndex === p.pageIndex);
-                  const pLeft = pAction.filter((f) => f.status === 'pending').length;
+                  const pageStampCount = overlay.stamps.filter((s) => s.pageIndex === p.pageIndex).length;
                   return (
                     <li
                       key={p.pageIndex}
@@ -252,7 +216,9 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
                       className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-slate-200/55 outline-none focus-visible:ring-2 focus-visible:ring-amber-400 text-[13px] text-slate-700 transition"
                     >
                       <span className="font-medium">Page {p.pageIndex + 1}</span>
-                      {pLeft > 0 ? <span className="text-[11px] font-semibold text-amber-700">{pLeft} left</span> : pAction.length > 0 ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : null}
+                      {pageStampCount > 0 && (
+                        <span className="text-[11px] font-mono font-semibold text-slate-500">{pageStampCount}</span>
+                      )}
                     </li>
                   );
                 })}
@@ -270,24 +236,26 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
                 <PanelLeftOpen className="w-4 h-4" />
               </button>
             )}
-            {pendingActionable.length > 0 && (
-              <button type="button" onClick={onJumpNext} className="inline-flex items-center gap-2 pl-4 pr-3.5 py-2 rounded-r-lg rounded-l bg-sign-gold hover:bg-sign-goldHover text-slate-950 font-bold text-xs shadow-floating transition transform hover:translate-x-0.5 whitespace-nowrap">
-                <span>{completedActionable === 0 ? 'Start' : `Next (${pendingActionable.length})`}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {allCompleted && (
-              <button type="button" onClick={onSavePdf} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-floating transition whitespace-nowrap">
-                <Save className="w-3.5 h-3.5" />
-                <span>Save PDF</span>
-              </button>
-            )}
           </div>
 
-          {overlay.tool !== 'auto' && (
+          {overlay.tool !== 'select' && (
             <div className="pointer-events-auto px-3.5 py-1.5 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-floating backdrop-blur flex items-center gap-2 whitespace-nowrap">
               <span className={`w-2 h-2 rounded-full animate-pulse ${overlay.tool === 'initials' ? 'bg-violet-400' : 'bg-amber-400'}`} />
-              Click to place <strong className={`${overlay.tool === 'initials' ? 'text-violet-300' : 'text-amber-300'} capitalize`}>{overlay.tool}</strong>
+              <span>
+                Click page to place{' '}
+                <strong className={overlay.tool === 'initials' ? 'text-violet-300' : 'text-amber-300'}>
+                  {TOOL_LABELS[overlay.tool]}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={onCancelTool}
+                title="Cancel placement (Esc)"
+                aria-label="Cancel placement"
+                className="ml-1 p-0.5 rounded-full text-slate-400 hover:text-white hover:bg-white/15 transition"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           )}
         </div>
@@ -302,7 +270,6 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               zoom={zoom}
               scrollRootRef={scrollContainerRef}
               {...overlay}
-              fields={overlay.fields.filter((f) => f.pageIndex === pageInfo.pageIndex)}
               stamps={overlay.stamps.filter((s) => s.pageIndex === pageInfo.pageIndex)}
             />
           ))}

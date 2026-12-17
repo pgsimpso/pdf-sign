@@ -14,12 +14,3 @@ export function formatDate(date: Date, format: DateFormatOption = 'MM/DD/YYYY'):
 
 export const getTodayFormatted = (format: DateFormatOption = 'MM/DD/YYYY'): string =>
   formatDate(new Date(), format);
-
-export function inferDateFormatHint(text?: string): DateFormatOption | undefined {
-  if (!text) return undefined;
-  const u = text.toUpperCase();
-  if (/YYYY[-/]MM[-/]DD/.test(u)) return 'YYYY-MM-DD';
-  if (/DD[-/]MM[-/]YYYY/.test(u)) return 'DD/MM/YYYY';
-  if (/MM[-/]DD[-/]YYYY/.test(u)) return 'MM/DD/YYYY';
-  return undefined;
-}

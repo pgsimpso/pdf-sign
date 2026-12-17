@@ -1,15 +1,14 @@
 import type { AppSettings, DesktopApi, PersistedStore } from '../types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  defaultDateFormat: 'MM/DD/YYYY', autoDetectOnLoad: true, enableOcrFallback: true, detectionThreshold: 0.52,
-  activeSignatureId: null, activeInitialsId: null, autoCheckUpdates: true,
+  defaultDateFormat: 'MM/DD/YYYY',
+  activeSignatureId: null,
+  activeInitialsId: null,
+  autoCheckUpdates: true,
 };
 
 const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
   defaultDateFormat: raw?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
-  autoDetectOnLoad: typeof raw?.autoDetectOnLoad === 'boolean' ? raw.autoDetectOnLoad : true,
-  enableOcrFallback: typeof raw?.enableOcrFallback === 'boolean' ? raw.enableOcrFallback : true,
-  detectionThreshold: typeof raw?.detectionThreshold === 'number' && Number.isFinite(raw.detectionThreshold) ? raw.detectionThreshold : 0.52,
   activeSignatureId: typeof raw?.activeSignatureId === 'string' ? raw.activeSignatureId : null,
   activeInitialsId: typeof raw?.activeInitialsId === 'string' ? raw.activeInitialsId : null,
   autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : true,

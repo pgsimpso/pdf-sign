@@ -14,7 +14,6 @@ module.exports = {
       },
       boxShadow: {
         page: '0 4px 24px rgba(15, 23, 42, 0.10), 0 1px 4px rgba(15, 23, 42, 0.06)',
-        hotspot: '0 4px 14px rgba(245, 184, 0, 0.35)',
         floating: '0 10px 30px rgba(15, 23, 42, 0.14)',
       },
     },
