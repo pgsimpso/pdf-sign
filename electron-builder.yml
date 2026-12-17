@@ -1,22 +1,100 @@
 appId: com.signflow.desktop
 productName: SignFlow
+copyright: Copyright © 2026 SignFlow
+
 directories:
+  buildResources: build
   output: release
+
 files:
   - dist/**/*
+  - "!dist/tessdata/**"
   - dist-electron/**/*
   - package.json
-mac:
-  category: public.app-category.productivity
-  target:
-    - dmg
-    - zip
+
+extraResources:
+  - from: public/tessdata
+    to: tessdata
+  - from: build/icon.ico
+    to: icon.ico
+  - from: build/icon.png
+    to: icon.png
+
+asar: true
+asarUnpack:
+  - node_modules/tesseract.js/**/*
+  - node_modules/tesseract.js-core/**/*
+  - node_modules/node-fetch/**/*
+  - node_modules/wasm-feature-detect/**/*
+  - node_modules/zlibjs/**/*
+  - node_modules/bmp-js/**/*
+  - node_modules/is-url/**/*
+  - node_modules/regenerator-runtime/**/*
+  - node_modules/whatwg-url/**/*
+  - node_modules/tr46/**/*
+  - node_modules/webidl-conversions/**/*
+
+# GitHub Releases auto-update feed (update owner/repo to match your GitHub repository)
+publish:
+  - provider: github
+    owner: pgsimpso
+    repo: pdf-sign
+    releaseType: release
+
 win:
+  icon: build/icon.ico
   target:
-    - nsis
-    - portable
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SignFlow
+  uninstallDisplayName: SignFlow
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  artifactName: "${productName}-Setup-${version}-win-${arch}.${ext}"
+
+portable:
+  artifactName: "${productName}-Portable-${version}-win-${arch}.${ext}"
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+
+dmg:
+  title: "${productName} ${version}"
+
 linux:
+  icon: build/icon.png
   category: Office
+  maintainer: Phil Simpson <pgsimpso@gmail.com>
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
   target:
-    - AppImage
-    - deb
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64

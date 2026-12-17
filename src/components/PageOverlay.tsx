@@ -1,16 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { PenTool, Calendar, X, Link2, GripVertical, Check } from 'lucide-react';
-import type {
-  DateFormatOption,
-  DetectedField,
-  NormalizedRect,
-  PlacedStamp,
-} from '../types';
+import { PenTool, Calendar, X, Link2, Check, RotateCw, Minus, Plus } from 'lucide-react';
+import type { DateFormatOption, DetectedField, NormalizedRect, PlacedStamp } from '../types';
 import { formatDate, getTodayFormatted } from '../lib/dateUtils';
+import { clamp } from '../lib/scanPreprocessor';
 
-export type PlacementTool = 'auto' | 'signature' | 'date' | 'text';
+export type PlacementTool = 'auto' | 'signature' | 'initials' | 'date' | 'text';
 
-interface PageOverlayProps {
+export interface PageOverlayProps {
   pageIndex: number;
   pageWidthPx: number;
   pageHeightPx: number;
@@ -22,137 +18,212 @@ interface PageOverlayProps {
   defaultDateFormat: DateFormatOption;
   onClickHotspot: (field: DetectedField) => void;
   onDismissHotspot: (fieldId: string) => void;
+  onUpdateField: (fieldId: string, patch: Partial<DetectedField>) => void;
   onSelectStamp: (stampId: string | null) => void;
   onUpdateStamp: (stampId: string, patch: Partial<PlacedStamp>) => void;
+  onBeginTransform?: () => void;
   onDeleteStamp: (stampId: string) => void;
   onManualPlace: (pageIndex: number, normX: number, normY: number) => void;
 }
 
-const QUICK_DATE_FORMATS: DateFormatOption[] = [
-  'MM/DD/YYYY',
-  'YYYY-MM-DD',
-  'MMM D, YYYY',
-  'DD/MM/YYYY',
+const QUICK_DATE_FORMATS: Array<[DateFormatOption, string]> = [
+  ['MM/DD/YYYY', 'MM/DD/YYYY'],
+  ['YYYY-MM-DD', 'YYYY-MM-DD'],
+  ['MMM D, YYYY', 'Month Day'],
+  ['DD/MM/YYYY', 'DD/MM/YYYY'],
 ];
 
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
+const wrapAngle = (deg: number) => {
+  let a = (((deg + 180) % 360) + 360) % 360 - 180;
+  if (a === -180) a = 180;
+  return a;
+};
+
+const formatAngle = (deg: number) => {
+  const clean = Math.abs(deg) < 0.05 ? 0 : Number(deg.toFixed(1));
+  return `${clean}°`;
+};
+
+const boxStyle = (r: NormalizedRect, rotation = 0): React.CSSProperties => ({
+  left: `${r.x * 100}%`,
+  top: `${r.y * 100}%`,
+  width: `${r.width * 100}%`,
+  height: `${r.height * 100}%`,
+  ...(rotation ? { transform: `rotate(${rotation}deg)`, transformOrigin: 'center center' } : {}),
+});
+
+type DragState =
+  | {
+      kind: 'stamp';
+      id: string;
+      mode: 'move' | 'resize';
+      startX: number;
+      startY: number;
+      orig: NormalizedRect;
+      origRotation: number;
+    }
+  | {
+      kind: 'stamp' | 'field';
+      id: string;
+      mode: 'rotate';
+      centerX: number;
+      centerY: number;
+      startPointerAngle: number;
+      origRotation: number;
+    };
 
 export const PageOverlay: React.FC<PageOverlayProps> = ({
-  pageIndex,
-  pageWidthPx,
-  pageHeightPx,
-  fields,
-  stamps,
-  activeFieldId,
-  selectedStampId,
-  tool,
-  defaultDateFormat,
-  onClickHotspot,
-  onDismissHotspot,
-  onSelectStamp,
-  onUpdateStamp,
-  onDeleteStamp,
-  onManualPlace,
+  pageIndex, pageWidthPx, pageHeightPx, fields, stamps, activeFieldId, selectedStampId, tool,
+  defaultDateFormat, onClickHotspot, onDismissHotspot, onUpdateField, onSelectStamp, onUpdateStamp,
+  onBeginTransform, onDeleteStamp, onManualPlace,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [hoveredFieldId, setHoveredFieldId] = useState<string | null>(null);
   const [editingStampId, setEditingStampId] = useState<string | null>(null);
-
-  // Drag / Resize state
-  const dragRef = useRef<{
-    stampId: string;
-    mode: 'move' | 'resize';
-    startClientX: number;
-    startClientY: number;
-    origRect: NormalizedRect;
-    aspect: number;
-  } | null>(null);
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
-    const handlePointerMove = (e: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || pageWidthPx <= 0 || pageHeightPx <= 0) return;
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || pageWidthPx <= 0 || pageHeightPx <= 0) return;
 
-      const dxNorm = (e.clientX - drag.startClientX) / pageWidthPx;
-      const dyNorm = (e.clientY - drag.startClientY) / pageHeightPx;
-
-      if (drag.mode === 'move') {
-        const nextX = clamp(drag.origRect.x + dxNorm, 0, 1 - drag.origRect.width);
-        const nextY = clamp(drag.origRect.y + dyNorm, 0, 1 - drag.origRect.height);
-        onUpdateStamp(drag.stampId, {
-          rect: { ...drag.origRect, x: nextX, y: nextY },
-        });
-      } else {
-        const nextW = clamp(drag.origRect.width + dxNorm, 0.05, 1 - drag.origRect.x);
-        const nextH = clamp(drag.origRect.height + dyNorm, 0.018, 1 - drag.origRect.y);
-        onUpdateStamp(drag.stampId, {
-          rect: { ...drag.origRect, width: nextW, height: nextH },
-        });
+      if (d.mode === 'rotate') {
+        suppressClickRef.current = true;
+        const curAngle = (Math.atan2(e.clientY - d.centerY, e.clientX - d.centerX) * 180) / Math.PI;
+        const wrapped = wrapAngle(d.origRotation + (curAngle - d.startPointerAngle));
+        const snapped = e.shiftKey
+          ? wrapAngle(Math.round(wrapped / 15) * 15)
+          : Math.abs(wrapped) < 0.35
+            ? 0
+            : Number(wrapped.toFixed(1));
+        if (d.kind === 'stamp') onUpdateStamp(d.id, { rotation: snapped });
+        else onUpdateField(d.id, { rotation: snapped });
+        return;
       }
+
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 3) {
+        suppressClickRef.current = true;
+      }
+
+      if (d.mode === 'move') {
+        const dx = (e.clientX - d.startX) / pageWidthPx;
+        const dy = (e.clientY - d.startY) / pageHeightPx;
+        const rect: NormalizedRect = {
+          ...d.orig,
+          x: clamp(d.orig.x + dx, 0, 1 - d.orig.width),
+          y: clamp(d.orig.y + dy, 0, 1 - d.orig.height),
+        };
+        onUpdateStamp(d.id, { rect });
+        return;
+      }
+
+      // Rotated resize: project pointer delta onto the rotated box's local axes while keeping top-left anchored
+      const dxPx = e.clientX - d.startX;
+      const dyPx = e.clientY - d.startY;
+      const rad = (d.origRotation * Math.PI) / 180;
+      const cosA = Math.cos(rad), sinA = Math.sin(rad);
+      const localDxPx = dxPx * cosA + dyPx * sinA;
+      const localDyPx = -dxPx * sinA + dyPx * cosA;
+      const origWPx = d.orig.width * pageWidthPx;
+      const origHPx = d.orig.height * pageHeightPx;
+      const newWPx = clamp(origWPx + localDxPx, 0.028 * pageWidthPx, pageWidthPx);
+      const newHPx = clamp(origHPx + localDyPx, 0.016 * pageHeightPx, pageHeightPx);
+      const dW = newWPx - origWPx;
+      const dH = newHPx - origHPx;
+      const dCxPx = dW * 0.5 * cosA - dH * 0.5 * sinA;
+      const dCyPx = dW * 0.5 * sinA + dH * 0.5 * cosA;
+      const origCxPx = (d.orig.x + d.orig.width * 0.5) * pageWidthPx;
+      const origCyPx = (d.orig.y + d.orig.height * 0.5) * pageHeightPx;
+      const width = newWPx / pageWidthPx;
+      const height = newHPx / pageHeightPx;
+      const rect: NormalizedRect = {
+        x: clamp((origCxPx + dCxPx - newWPx * 0.5) / pageWidthPx, 0, Math.max(0, 1 - width)),
+        y: clamp((origCyPx + dCyPx - newHPx * 0.5) / pageHeightPx, 0, Math.max(0, 1 - height)),
+        width,
+        height,
+      };
+      onUpdateStamp(d.id, { rect });
     };
 
-    const handlePointerUp = () => {
+    const onUp = () => {
+      if (suppressClickRef.current) {
+        window.setTimeout(() => { suppressClickRef.current = false; }, 120);
+      }
       dragRef.current = null;
+      setRotatingId(null);
     };
 
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
     return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
     };
-  }, [pageWidthPx, pageHeightPx, onUpdateStamp]);
+  }, [pageWidthPx, pageHeightPx, onUpdateStamp, onUpdateField]);
 
   const pendingFields = fields.filter((f) => f.status === 'pending');
-
-  // Identify hovered pair for visual connector line
   const hoveredField = pendingFields.find((f) => f.id === hoveredFieldId) ?? null;
-  const linkedField =
-    hoveredField?.pairedFieldId
-      ? pendingFields.find((f) => f.id === hoveredField.pairedFieldId) ?? null
-      : null;
+  const linkedField = hoveredField?.pairedFieldId
+    ? pendingFields.find((f) => f.id === hoveredField.pairedFieldId) ?? null
+    : null;
 
-  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.target !== containerRef.current) return;
-    setEditingStampId(null);
-    onSelectStamp(null);
-
-    if (tool !== 'auto' && containerRef.current) {
-      const bounds = containerRef.current.getBoundingClientRect();
-      const nx = clamp((e.clientX - bounds.left) / bounds.width, 0.02, 0.92);
-      const ny = clamp((e.clientY - bounds.top) / bounds.height, 0.02, 0.94);
-      onManualPlace(pageIndex, nx, ny);
-    }
-  };
-
-  const startDrag = (
-    e: React.PointerEvent,
-    stamp: PlacedStamp,
-    mode: 'move' | 'resize'
-  ) => {
+  const startDrag = (e: React.PointerEvent, stamp: PlacedStamp, mode: 'move' | 'resize') => {
     e.stopPropagation();
     onSelectStamp(stamp.id);
+    onBeginTransform?.();
     dragRef.current = {
-      stampId: stamp.id,
+      kind: 'stamp',
+      id: stamp.id,
       mode,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origRect: { ...stamp.rect },
-      aspect: stamp.rect.width / Math.max(0.001, stamp.rect.height),
+      startX: e.clientX,
+      startY: e.clientY,
+      orig: { ...stamp.rect },
+      origRotation: stamp.rotation ?? 0,
     };
+  };
+
+  const startRotate = (e: React.PointerEvent, kind: 'stamp' | 'field', id: string, rect: NormalizedRect, rotation = 0) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const bounds = containerRef.current?.getBoundingClientRect();
+    if (!bounds) return;
+    if (kind === 'stamp') onSelectStamp(id);
+    onBeginTransform?.();
+    const centerX = bounds.left + (rect.x + rect.width * 0.5) * bounds.width;
+    const centerY = bounds.top + (rect.y + rect.height * 0.5) * bounds.height;
+    const startPointerAngle = (Math.atan2(e.clientY - centerY, e.clientX - centerX) * 180) / Math.PI;
+    setRotatingId(id);
+    dragRef.current = { kind, id, mode: 'rotate', centerX, centerY, startPointerAngle, origRotation: rotation };
+  };
+
+  const nudgeStampRotation = (stamp: PlacedStamp, delta: number) => {
+    onBeginTransform?.();
+    const next = wrapAngle((stamp.rotation ?? 0) + delta);
+    onUpdateStamp(stamp.id, { rotation: Math.abs(next) < 0.05 ? 0 : Number(next.toFixed(1)) });
+  };
+
+  const resetRotation = (kind: 'stamp' | 'field', id: string) => {
+    onBeginTransform?.();
+    if (kind === 'stamp') onUpdateStamp(id, { rotation: 0 });
+    else onUpdateField(id, { rotation: 0 });
   };
 
   return (
     <div
       ref={containerRef}
-      onClick={handleBackdropClick}
-      className={`absolute inset-0 select-none ${
-        tool !== 'auto' ? 'cursor-crosshair' : ''
-      }`}
+      onClick={(e) => {
+        if (e.target !== containerRef.current) return;
+        setEditingStampId(null);
+        onSelectStamp(null);
+        if (tool !== 'auto' && containerRef.current) {
+          const b = containerRef.current.getBoundingClientRect();
+          onManualPlace(pageIndex, clamp((e.clientX - b.left) / b.width, 0.02, 0.92), clamp((e.clientY - b.top) / b.height, 0.02, 0.94));
+        }
+      }}
+      className={`absolute inset-0 select-none ${tool !== 'auto' ? 'cursor-crosshair' : ''}`}
     >
-      {/* Visual SVG Pairing Connector Line when hovering a signature <-> date pair */}
       {hoveredField && linkedField && (
         <svg className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible">
           <line
@@ -161,25 +232,23 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
             x2={`${(linkedField.rect.x + linkedField.rect.width / 2) * 100}%`}
             y2={`${(linkedField.rect.y + linkedField.rect.height / 2) * 100}%`}
             stroke="#f59e0b"
-            strokeWidth="2"
-            strokeDasharray="5 4"
+            strokeWidth="1.75"
+            strokeDasharray="4 4"
             strokeOpacity="0.85"
           />
         </svg>
       )}
 
-      {/* Pending Detected Hotspots */}
       {pendingFields.map((field) => {
         const isSig = field.kind === 'signature';
+        const isInit = field.kind === 'initials';
         const isActive = field.id === activeFieldId;
-        const isPairedHighlight =
-          hoveredField?.pairedFieldId === field.id || hoveredField?.id === field.id;
-        const hasPairedDate =
-          isSig &&
-          Boolean(
-            field.pairedFieldId &&
-              pendingFields.some((other) => other.id === field.pairedFieldId)
-          );
+        const isRotating = field.id === rotatingId;
+        const rot = field.rotation ?? 0;
+        const isPairedHighlight = hoveredField?.pairedFieldId === field.id || hoveredField?.id === field.id;
+        const hasPairedDate = isSig && Boolean(field.pairedFieldId && pendingFields.some((o) => o.id === field.pairedFieldId));
+        const boxPxW = field.rect.width * pageWidthPx;
+        const compactInit = isInit && boxPxW < 64;
 
         return (
           <div
@@ -187,178 +256,144 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
             data-field-id={field.id}
             onMouseEnter={() => setHoveredFieldId(field.id)}
             onMouseLeave={() => setHoveredFieldId(null)}
-            style={{
-              left: `${field.rect.x * 100}%`,
-              top: `${field.rect.y * 100}%`,
-              width: `${field.rect.width * 100}%`,
-              height: `${field.rect.height * 100}%`,
-            }}
+            style={boxStyle(field.rect, rot)}
             className="absolute z-20 group"
           >
-            {isSig ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClickHotspot(field);
-                }}
-                title={
-                  hasPairedDate
-                    ? 'One-click sign: stamps signature & today’s date'
-                    : 'Click to stamp signature'
-                }
-                className={`w-full h-full relative rounded-md border-2 border-dashed transition-all flex items-center justify-center ${
-                  isActive
-                    ? 'border-amber-500 bg-amber-300/30 hotspot-pulse ring-2 ring-amber-400/70'
-                    : isPairedHighlight
-                      ? 'border-amber-500 bg-amber-300/35 shadow-hotspot'
-                      : 'border-amber-400/90 bg-amber-200/20 hover:bg-amber-300/30 hover:border-amber-500'
-                }`}
-              >
-                {/* Iconic DocuSign-style golden Sign badge */}
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sign-gold group-hover:bg-sign-goldHover text-slate-950 font-bold text-xs shadow-hotspot border border-amber-600/30 transform group-hover:scale-[1.03] transition">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (suppressClickRef.current) return;
+                onClickHotspot(field);
+              }}
+              title={
+                isSig
+                  ? hasPairedDate ? 'Click to stamp signature and today’s date' : 'Click to stamp signature'
+                  : isInit
+                    ? `Click to stamp initials (${field.labelText || 'Initials'})`
+                    : `Paired date (${getTodayFormatted(field.dateFormatHint ?? defaultDateFormat)})`
+              }
+              className={`w-full h-full relative rounded transition-all flex items-center justify-center ${
+                isSig
+                  ? `border border-dashed border-amber-500/75 ${isActive ? 'bg-amber-300/25 hotspot-pulse' : isPairedHighlight ? 'bg-amber-300/30' : 'bg-amber-200/18 hover:bg-amber-300/28'}`
+                  : isInit
+                    ? `border border-dashed border-violet-500/80 ${isActive ? 'bg-violet-300/30 hotspot-pulse' : 'bg-violet-200/22 hover:bg-violet-300/35'}`
+                    : isPairedHighlight ? 'bg-amber-200/40 border border-dashed border-amber-500/60' : 'bg-sky-200/25 hover:bg-sky-200/45 border border-dashed border-sky-400/50'
+              }`}
+            >
+              {isSig ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sign-gold group-hover:bg-sign-goldHover text-slate-950 font-bold text-xs shadow-hotspot transform group-hover:scale-[1.03] transition">
                   <PenTool className="w-3.5 h-3.5" />
                   <span>Sign</span>
                   {hasPairedDate && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold bg-slate-950/15 px-1.5 py-0.5 rounded">
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold bg-slate-950/12 px-1.5 py-0.5 rounded">
                       <Link2 className="w-2.5 h-2.5" />
                       +Date
                     </span>
                   )}
                 </span>
-              </button>
-            ) : (
+              ) : isInit ? (
+                <span className={`inline-flex items-center justify-center rounded bg-violet-600 group-hover:bg-violet-500 text-white font-bold shadow-sm transform group-hover:scale-[1.04] transition leading-none whitespace-nowrap ${compactInit ? 'px-1 py-0.5 text-[9px]' : 'px-1.5 py-0.5 text-[10px]'}`}>
+                  {compactInit ? 'Init' : 'Initial'}
+                </span>
+              ) : (
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold shadow-sm transition ${isPairedHighlight ? 'bg-amber-400 text-slate-950' : 'bg-white/95 text-sky-900'}`}>
+                  <Calendar className="w-3 h-3" />
+                  <span>Date</span>
+                </span>
+              )}
+            </button>
+
+            <div
+              className={`absolute -top-7 left-1/2 -translate-x-1/2 flex flex-col items-center transition z-30 ${
+                isRotating ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
+            >
+              {isRotating && (
+                <span
+                  style={{ transform: `rotate(${-rot}deg)` }}
+                  className="mb-1 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono shadow whitespace-nowrap pointer-events-none"
+                >
+                  {formatAngle(rot)}
+                </span>
+              )}
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClickHotspot(field);
-                }}
-                title="Paired date field — fills automatically on sign, or click to stamp today’s date now"
-                className={`w-full h-full relative rounded-md border-2 border-dashed transition-all flex items-center justify-center ${
-                  isPairedHighlight
-                    ? 'border-amber-500 bg-amber-200/45 ring-2 ring-amber-300'
-                    : 'border-sky-400/80 bg-sky-100/25 hover:bg-sky-200/40 hover:border-sky-500'
-                }`}
+                onPointerDown={(e) => startRotate(e, 'field', field.id, field.rect, rot)}
+                onDoubleClick={(e) => { e.stopPropagation(); resetRotation('field', field.id); }}
+                onClick={(e) => e.stopPropagation()}
+                title="Drag to rotate field (Shift snaps 15°, double-click resets)"
+                aria-label="Rotate field"
+                className="w-5 h-5 rounded-full bg-white border border-amber-500 text-amber-700 hover:bg-amber-500 hover:text-slate-950 flex items-center justify-center shadow cursor-grab active:cursor-grabbing transition"
               >
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold shadow-sm transition ${
-                    isPairedHighlight
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'bg-white/95 text-sky-900 border border-sky-300'
-                  }`}
-                >
-                  <Calendar className="w-3 h-3" />
-                  <span>{getTodayFormatted(field.dateFormatHint ?? defaultDateFormat)}</span>
-                </span>
+                <RotateCw className="w-3 h-3" />
               </button>
-            )}
+              <div className="w-px h-2 bg-amber-500/75 pointer-events-none" />
+            </div>
 
-            {/* Dismiss false-positive button */}
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDismissHotspot(field.id);
-              }}
+              onClick={(e) => { e.stopPropagation(); onDismissHotspot(field.id); }}
               title="Dismiss hotspot"
-              className="opacity-0 group-hover:opacity-100 absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-slate-800 text-white hover:bg-rose-600 flex items-center justify-center shadow transition z-30"
+              aria-label="Dismiss hotspot"
+              className="opacity-0 group-hover:opacity-100 absolute -top-2 -right-2 w-4 h-4 rounded-full bg-slate-800/90 text-white hover:bg-rose-600 flex items-center justify-center shadow transition z-30"
             >
-              <X className="w-3 h-3" />
+              <X className="w-2.5 h-2.5" />
             </button>
           </div>
         );
       })}
 
-      {/* Stamped Signatures, Editable Dates, and Text */}
       {stamps.map((stamp) => {
         const isSelected = stamp.id === selectedStampId;
         const isEditing = stamp.id === editingStampId;
-        const fontSizePx = Math.max(
-          10,
-          Math.round((stamp.fontSizeRatio ?? 0.0145) * pageHeightPx)
-        );
+        const isRotating = stamp.id === rotatingId;
+        const rot = stamp.rotation ?? 0;
+        const fontSizePx = Math.max(10, Math.round((stamp.fontSizeRatio ?? 0.0145) * pageHeightPx));
+        const textStyle = { fontSize: `${fontSizePx}px`, color: stamp.fontColor || '#172542' };
 
         return (
           <div
             key={stamp.id}
-            style={{
-              left: `${stamp.rect.x * 100}%`,
-              top: `${stamp.rect.y * 100}%`,
-              width: `${stamp.rect.width * 100}%`,
-              height: `${stamp.rect.height * 100}%`,
-            }}
+            data-stamp-id={stamp.id}
+            style={boxStyle(stamp.rect, rot)}
             onClick={(e) => {
               e.stopPropagation();
+              if (suppressClickRef.current) return;
               onSelectStamp(stamp.id);
-              if (stamp.kind === 'date' || stamp.kind === 'text') {
-                setEditingStampId(stamp.id);
-              }
+              if (stamp.kind === 'date' || stamp.kind === 'text') setEditingStampId(stamp.id);
             }}
-            onPointerDown={(e) => {
-              if (isEditing) return;
-              startDrag(e, stamp, 'move');
-            }}
-            className={`absolute z-30 group rounded transition ${
-              isSelected || isEditing
-                ? 'ring-2 ring-blue-500 bg-blue-50/15'
-                : 'hover:ring-1 hover:ring-blue-400/75 hover:bg-blue-50/10'
+            onPointerDown={(e) => { if (!isEditing) startDrag(e, stamp, 'move'); }}
+            className={`absolute z-30 group rounded transition-shadow ${
+              isSelected || isEditing || isRotating
+                ? 'ring-1 ring-blue-500/85 bg-blue-50/15'
+                : 'hover:ring-1 hover:ring-blue-400/60 hover:bg-blue-50/10'
             } ${isEditing ? 'cursor-text' : 'cursor-move'}`}
           >
-            {/* Signature Stamp Content */}
-            {stamp.kind === 'signature' && stamp.signatureDataUrl && (
+            {(stamp.kind === 'signature' || stamp.kind === 'initials') && stamp.signatureDataUrl && (
               <div className="w-full h-full flex items-end justify-center pointer-events-none p-0.5">
-                <img
-                  src={stamp.signatureDataUrl}
-                  alt="Stamped signature"
-                  draggable={false}
-                  className="max-w-full max-h-full object-contain"
-                />
+                <img src={stamp.signatureDataUrl} alt={stamp.kind === 'initials' ? 'Stamped initials' : 'Stamped signature'} draggable={false} className="max-w-full max-h-full object-contain" />
               </div>
             )}
 
-            {/* Editable Date or Text Stamp Content */}
             {(stamp.kind === 'date' || stamp.kind === 'text') && (
               <div className="w-full h-full flex items-end pb-0.5 px-0.5">
                 {isEditing ? (
-                  <div
-                    className="relative w-full"
-                    onClick={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
+                  <div className="relative w-full" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                     <input
                       autoFocus
                       type="text"
                       value={stamp.text ?? ''}
                       onChange={(e) => onUpdateStamp(stamp.id, { text: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') {
-                          setEditingStampId(null);
-                        }
-                      }}
-                      style={{
-                        fontSize: `${fontSizePx}px`,
-                        color: stamp.fontColor || '#172542',
-                      }}
-                      className="w-full bg-white/95 rounded px-1 py-0 border border-blue-500 outline-none font-sans leading-tight shadow-sm"
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') setEditingStampId(null); }}
+                      style={textStyle}
+                      className="w-full bg-white/95 rounded px-1 py-0 ring-1 ring-blue-500 outline-none font-sans leading-tight shadow-sm"
                     />
-
-                    {/* Quick Date Format & Picker Popover (auto-flips to right-aligned on right half of page) */}
                     {stamp.kind === 'date' && (
-                      <div
-                        className={`absolute top-full mt-1.5 z-50 w-60 rounded-xl bg-slate-900 text-white p-2.5 shadow-floating border border-slate-700 ${
-                          stamp.rect.x > 0.52 ? 'right-0' : 'left-0'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                            Edit Date or Format
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setEditingStampId(null)}
-                            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:text-emerald-300"
-                          >
+                      <div className={`absolute top-full mt-1.5 z-50 w-56 rounded-lg bg-slate-900 text-white p-3 shadow-floating ${stamp.rect.x > 0.52 ? 'right-0' : 'left-0'}`}>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Edit Date</span>
+                          <button type="button" onClick={() => setEditingStampId(null)} className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:text-emerald-300">
                             <Check className="w-3 h-3" /> Done
                           </button>
                         </div>
@@ -367,24 +402,20 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                           onChange={(e) => {
                             if (!e.target.value) return;
                             const [yy, mm, dd] = e.target.value.split('-').map(Number);
-                            const picked = new Date(yy, mm - 1, dd);
-                            onUpdateStamp(stamp.id, {
-                              text: formatDate(picked, defaultDateFormat),
-                            });
+                            onUpdateStamp(stamp.id, { text: formatDate(new Date(yy, mm - 1, dd), defaultDateFormat) });
                           }}
-                          className="w-full mb-2 px-2 py-1 text-xs rounded bg-slate-800 border border-slate-600 text-white"
+                          className="w-full mb-2.5 px-2 py-1 text-xs rounded bg-slate-800 text-white outline-none focus:ring-1 focus:ring-amber-400"
                         />
                         <div className="grid grid-cols-2 gap-1">
-                          {QUICK_DATE_FORMATS.map((fmt) => (
+                          {QUICK_DATE_FORMATS.map(([fmt, label]) => (
                             <button
                               key={fmt}
                               type="button"
-                              onClick={() =>
-                                onUpdateStamp(stamp.id, { text: getTodayFormatted(fmt) })
-                              }
+                              onClick={() => onUpdateStamp(stamp.id, { text: getTodayFormatted(fmt) })}
+                              title={getTodayFormatted(fmt)}
                               className="text-left px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition truncate"
                             >
-                              {getTodayFormatted(fmt)}
+                              {label}
                             </button>
                           ))}
                         </div>
@@ -392,54 +423,101 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div
-                    style={{
-                      fontSize: `${fontSizePx}px`,
-                      color: stamp.fontColor || '#172542',
-                    }}
-                    title="Click to edit date inline, or drag to reposition"
-                    className="w-full truncate font-sans leading-tight tracking-tight"
-                  >
+                  <div style={textStyle} title="Click to edit, or drag to move" className="w-full truncate font-sans leading-tight tracking-tight">
                     {stamp.text}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Floating Action Controls (Move hint, Delete, Resize handle) */}
             {!isEditing && (
               <>
                 <div
-                  className={`absolute -top-6 right-0 flex items-center gap-1 transition ${
+                  className={`absolute -top-7 left-1/2 -translate-x-1/2 flex flex-col items-center transition z-40 ${
+                    isSelected || isRotating ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  {isRotating && (
+                    <span
+                      style={{ transform: `rotate(${-rot}deg)` }}
+                      className="mb-1 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono shadow whitespace-nowrap pointer-events-none"
+                    >
+                      {formatAngle(rot)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => startRotate(e, 'stamp', stamp.id, stamp.rect, rot)}
+                    onDoubleClick={(e) => { e.stopPropagation(); resetRotation('stamp', stamp.id); }}
+                    onClick={(e) => e.stopPropagation()}
+                    title="Drag to rotate (Shift snaps 15°, double-click resets)"
+                    aria-label="Rotate stamp"
+                    className="w-5 h-5 rounded-full bg-white border border-blue-500 text-blue-600 hover:bg-blue-600 hover:text-white flex items-center justify-center shadow cursor-grab active:cursor-grabbing transition"
+                  >
+                    <RotateCw className="w-3 h-3" />
+                  </button>
+                  <div className="w-px h-2 bg-blue-500/75 pointer-events-none" />
+                </div>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); onDeleteStamp(stamp.id); }}
+                  title="Remove stamp"
+                  aria-label="Remove stamp"
+                  className={`absolute -top-2 -right-2 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow transition z-40 ${
                     isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] font-medium shadow">
-                    <GripVertical className="w-2.5 h-2.5 text-slate-400" />
-                    {stamp.kind === 'date' ? 'Click to edit' : 'Drag'}
-                  </span>
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteStamp(stamp.id);
-                    }}
-                    title="Remove stamp"
-                    className="w-5 h-5 rounded bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
+                  <X className="w-2.5 h-2.5" />
+                </button>
 
-                {/* Bottom-Right Resize Handle */}
                 <div
                   onPointerDown={(e) => startDrag(e, stamp, 'resize')}
-                  title="Drag to resize"
-                  className={`absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-600 cursor-nwse-resize shadow transition ${
+                  title="Resize"
+                  className={`absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-blue-600 cursor-nwse-resize shadow transition z-40 ${
                     isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                   }`}
                 />
+
+                {isSelected && !isRotating && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ transform: `translateX(-50%) rotate(${-rot}deg)` }}
+                    className="absolute -bottom-8 left-1/2 z-50 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => nudgeStampRotation(stamp, e.shiftKey ? -5 : -0.5)}
+                      title="Rotate counter-clockwise 0.5° (Shift: 5°)"
+                      aria-label="Rotate left"
+                      className="p-0.5 rounded hover:bg-white/15 text-slate-300 hover:text-white transition"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <span className="px-1 text-[10px] font-mono text-slate-100 min-w-[34px] text-center">{formatAngle(rot)}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => nudgeStampRotation(stamp, e.shiftKey ? 5 : 0.5)}
+                      title="Rotate clockwise 0.5° (Shift: 5°)"
+                      aria-label="Rotate right"
+                      className="p-0.5 rounded hover:bg-white/15 text-slate-300 hover:text-white transition"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                    {Math.abs(rot) >= 0.05 && (
+                      <button
+                        type="button"
+                        onClick={() => resetRotation('stamp', stamp.id)}
+                        title="Reset rotation to 0°"
+                        className="ml-0.5 px-1 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-amber-300 transition"
+                      >
+                        0°
+                      </button>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>

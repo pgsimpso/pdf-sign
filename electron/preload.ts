@@ -1,18 +1,27 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-const electronAPI = {
+contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   openPdfDialog: () => ipcRenderer.invoke('pdf:open-dialog'),
-  readPdfPath: (filePath: string) => ipcRenderer.invoke('pdf:read-path', filePath),
   savePdfDialog: (defaultName: string, bytes: Uint8Array) =>
     ipcRenderer.invoke('pdf:save-dialog', { defaultName, bytes: Array.from(bytes) }),
   revealInFolder: (filePath: string) => ipcRenderer.invoke('shell:reveal', filePath),
   openPath: (filePath: string) => ipcRenderer.invoke('shell:open', filePath),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   loadStore: () => ipcRenderer.invoke('store:load'),
-  saveSignatures: (signatures: unknown[], activeSignatureId: string | null) =>
-    ipcRenderer.invoke('store:save-signatures', { signatures, activeSignatureId }),
+  saveSignatures: (signatures: unknown[], activeSignatureId: string | null, activeInitialsId?: string | null) =>
+    ipcRenderer.invoke('store:save-signatures', { signatures, activeSignatureId, activeInitialsId }),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('store:save-settings', settings),
-  detectWithVlm: (req: unknown) => ipcRenderer.invoke('vision:vlm-detect', req),
-};
-
-contextBridge.exposeInMainWorld('electronAPI', electronAPI);
+  runLocalOcr: (pngDataUrl: string) => ipcRenderer.invoke('ocr:recognize', { pngDataUrl }),
+  getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  onUpdateStateChange: (listener: (state: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
+    ipcRenderer.on('updater:state', handler);
+    return () => {
+      ipcRenderer.removeListener('updater:state', handler);
+    };
+  },
+});

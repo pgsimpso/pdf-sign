@@ -1,8 +1,29 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument, degrees } from 'pdf-lib';
+import * as zlib from 'node:zlib';
+import { PDFDocument, PDFName, PDFRawStream, PDFArray, degrees } from 'pdf-lib';
 import { generateSampleContractPdf } from '../src/lib/samplePdfGenerator';
 import { exportSignedPdf } from '../src/lib/pdfExporter';
 import type { PlacedStamp } from '../src/types';
+
+function decodePageContentStream(doc: PDFDocument, pageIndex: number): string {
+  const page = doc.getPage(pageIndex);
+  const contents = page.node.get(PDFName.of('Contents'));
+  const streams: PDFRawStream[] = [];
+  const collect = (ref: unknown) => {
+    const obj = doc.context.lookup(ref as never);
+    if (obj instanceof PDFRawStream) streams.push(obj);
+    else if (obj instanceof PDFArray) {
+      for (let i = 0; i < obj.size(); i++) collect(obj.get(i));
+    }
+  };
+  collect(contents);
+  return streams
+    .map((s) => {
+      try { return zlib.inflateSync(Buffer.from(s.contents)).toString('latin1'); }
+      catch { return Buffer.from(s.contents).toString('latin1'); }
+    })
+    .join('\n');
+}
 
 // Minimal valid 2x2 transparent PNG with a dark blue pixel (base64)
 const TINY_TRANSPARENT_PNG =
@@ -82,5 +103,51 @@ describe('exportSignedPdf', () => {
     const reloaded = await PDFDocument.load(signedBytes);
     expect(reloaded.getPageCount()).toBe(1);
     expect(reloaded.getPage(0).getRotation().angle).toBe(90);
+  });
+
+  it('applies exact rotation matrices around stamp centers for rotated signatures and dates on 0° and 90° pages', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const p2 = doc.addPage([612, 792]);
+    p2.setRotation(degrees(90));
+    const originalBytes = await doc.save();
+
+    const signedBytes = await exportSignedPdf(originalBytes, [
+      {
+        id: 'rot-sig-p0',
+        pageIndex: 0,
+        kind: 'signature',
+        rect: { x: 0.2, y: 0.65, width: 0.3, height: 0.06 },
+        rotation: 12.5,
+        signatureDataUrl: TINY_TRANSPARENT_PNG,
+      },
+      {
+        id: 'rot-date-p0',
+        pageIndex: 0,
+        kind: 'date',
+        rect: { x: 0.6, y: 0.68, width: 0.2, height: 0.04 },
+        rotation: -8,
+        text: '12/17/2026',
+      },
+      {
+        id: 'rot-sig-p1',
+        pageIndex: 1,
+        kind: 'signature',
+        rect: { x: 0.2, y: 0.65, width: 0.3, height: 0.06 },
+        rotation: 10,
+        signatureDataUrl: TINY_TRANSPARENT_PNG,
+      },
+    ]);
+
+    const reloaded = await PDFDocument.load(signedBytes);
+    const s0 = decodePageContentStream(reloaded, 0);
+    // Page 0: +12.5° CW on screen => -12.5° CCW in PDF => cos(-12.5°)≈0.9763, sin(-12.5°)≈-0.2164
+    expect(s0).toMatch(/0\.976\d*\s+-0\.216\d*\s+0\.216\d*\s+0\.976\d*\s+0\s+0\s+cm/);
+    // Page 0 text: -8° CW on screen => +8° CCW in PDF => cos(8°)≈0.9903, sin(8°)≈0.1392
+    expect(s0).toMatch(/0\.990\d*\s+0\.139\d*\s+-0\.139\d*\s+0\.990\d*.*Tm/);
+
+    const s1 = decodePageContentStream(reloaded, 1);
+    // Page 1 (page rotation 90° + stamp rotation 10° CW) => 80° CCW in raw PDF => cos(80°)≈0.1736, sin(80°)≈0.9848
+    expect(s1).toMatch(/0\.173\d*\s+0\.984\d*\s+-0\.984\d*\s+0\.173\d*\s+0\s+0\s+cm/);
   });
 });

@@ -1,122 +1,65 @@
-import type {
-  AppSettings,
-  DesktopApi,
-  OpenPdfResult,
-  PersistedStore,
-  SavePdfResult,
-  SignatureAsset,
-  VlmDetectRequest,
-  VlmDetectResponse,
-} from '../types';
+import type { AppSettings, DesktopApi, PersistedStore } from '../types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  defaultDateFormat: 'MM/DD/YYYY',
-  visionProvider: 'local-ml',
-  visionApiKey: '',
-  visionModel: '',
-  ollamaBaseUrl: 'http://localhost:11434',
-  autoDetectOnLoad: true,
-  enableOcrFallback: true,
-  detectionThreshold: 0.52,
-  activeSignatureId: null,
+  defaultDateFormat: 'MM/DD/YYYY', autoDetectOnLoad: true, enableOcrFallback: true, detectionThreshold: 0.52,
+  activeSignatureId: null, activeInitialsId: null, autoCheckUpdates: true,
 };
 
-const WEB_STORAGE_KEY = 'signflow_desktop_fallback_store_v1';
+const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
+  defaultDateFormat: raw?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
+  autoDetectOnLoad: typeof raw?.autoDetectOnLoad === 'boolean' ? raw.autoDetectOnLoad : true,
+  enableOcrFallback: typeof raw?.enableOcrFallback === 'boolean' ? raw.enableOcrFallback : true,
+  detectionThreshold: typeof raw?.detectionThreshold === 'number' && Number.isFinite(raw.detectionThreshold) ? raw.detectionThreshold : 0.52,
+  activeSignatureId: typeof raw?.activeSignatureId === 'string' ? raw.activeSignatureId : null,
+  activeInitialsId: typeof raw?.activeInitialsId === 'string' ? raw.activeInitialsId : null,
+  autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : true,
+});
 
-function createWebFallbackApi(): DesktopApi {
-  return {
-    isElectron: false,
-    async openPdfDialog(): Promise<OpenPdfResult | null> {
-      return new Promise((resolve) => {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = '.pdf,application/pdf';
-        input.onchange = async () => {
-          const file = input.files?.[0];
-          if (!file) {
-            resolve(null);
-            return;
-          }
-          const buf = await file.arrayBuffer();
-          resolve({
-            filePath: file.name,
-            fileName: file.name,
-            bytes: new Uint8Array(buf),
-          });
-        };
-        input.click();
-      });
-    },
-    async readPdfPath(): Promise<OpenPdfResult | null> {
-      return null;
-    },
-    async savePdfDialog(defaultName: string, bytes: Uint8Array): Promise<SavePdfResult> {
-      try {
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        const blob = new Blob([copy.buffer], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = defaultName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        return { saved: true, filePath: defaultName };
-      } catch (err) {
-        return {
-          saved: false,
-          error: err instanceof Error ? err.message : 'Download failed',
-        };
-      }
-    },
-    async revealInFolder(): Promise<void> {},
-    async openPath(): Promise<void> {},
-    async loadStore(): Promise<PersistedStore> {
-      try {
-        const raw = localStorage.getItem(WEB_STORAGE_KEY);
-        if (!raw) return { signatures: [], settings: { ...DEFAULT_SETTINGS } };
-        const parsed = JSON.parse(raw) as Partial<PersistedStore>;
-        return {
-          signatures: Array.isArray(parsed.signatures) ? parsed.signatures : [],
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
-        };
-      } catch {
-        return { signatures: [], settings: { ...DEFAULT_SETTINGS } };
-      }
-    },
-    async saveSignatures(
-      signatures: SignatureAsset[],
-      activeSignatureId: string | null
-    ): Promise<void> {
-      const current = await this.loadStore();
-      current.signatures = signatures;
-      current.settings.activeSignatureId = activeSignatureId;
-      localStorage.setItem(WEB_STORAGE_KEY, JSON.stringify(current));
-    },
-    async saveSettings(settings: AppSettings): Promise<void> {
-      const current = await this.loadStore();
-      current.settings = { ...DEFAULT_SETTINGS, ...settings };
-      localStorage.setItem(WEB_STORAGE_KEY, JSON.stringify(current));
-    },
-    async detectWithVlm(_req: VlmDetectRequest): Promise<VlmDetectResponse> {
-      return {
-        ok: false,
-        error: 'Cloud Vision LLM requires the Electron desktop runtime to avoid browser CORS restrictions.',
+const STORAGE_KEY = 'signflow_desktop_fallback_store_v1';
+
+const createWebFallbackApi = (): DesktopApi => ({
+  isElectron: false,
+  openPdfDialog: () =>
+    new Promise((resolve) => {
+      const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.pdf,application/pdf' });
+      input.onchange = async () => {
+        const f = input.files?.[0];
+        resolve(f ? { filePath: f.name, fileName: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null);
       };
-    },
-  };
-}
+      input.click();
+    }),
+  async savePdfDialog(defaultName, bytes) {
+    try {
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: defaultName });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return { saved: true, filePath: defaultName };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : 'Download failed' };
+    }
+  },
+  revealInFolder: async () => {},
+  openPath: async () => {},
+  async loadStore() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Partial<PersistedStore>;
+      return { signatures: Array.isArray(parsed.signatures) ? parsed.signatures : [], settings: sanitize(parsed.settings) };
+    } catch {
+      return { signatures: [], settings: { ...DEFAULT_SETTINGS } };
+    }
+  },
+  async saveSignatures(signatures, activeSignatureId, activeInitialsId) {
+    const cur = await this.loadStore();
+    const nextInit = activeInitialsId !== undefined ? activeInitialsId : (cur.settings.activeInitialsId ?? null);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ signatures, settings: { ...cur.settings, activeSignatureId, activeInitialsId: nextInit } }));
+  },
+  async saveSettings(settings) {
+    const cur = await this.loadStore();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...cur, settings: sanitize(settings) }));
+  },
+});
 
 let cachedApi: DesktopApi | null = null;
-
-export function getDesktopApi(): DesktopApi {
-  if (cachedApi) return cachedApi;
-  if (typeof window !== 'undefined' && window.electronAPI) {
-    cachedApi = window.electronAPI;
-  } else {
-    cachedApi = createWebFallbackApi();
-  }
-  return cachedApi;
-}
+export const getDesktopApi = (): DesktopApi =>
+  (cachedApi ??= typeof window !== 'undefined' && window.electronAPI ? window.electronAPI : createWebFallbackApi());

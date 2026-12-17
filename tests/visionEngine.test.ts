@@ -33,6 +33,36 @@ function drawHorizontalLine(
   }
 }
 
+function drawSlantedLine(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  normX0: number,
+  normX1: number,
+  normMidY: number,
+  angleDeg: number,
+  thicknessPx = 2
+) {
+  const x0 = Math.round(normX0 * width);
+  const x1 = Math.round(normX1 * width);
+  const mx = (x0 + x1) * 0.5;
+  const my = normMidY * height;
+  const tanA = Math.tan((angleDeg * Math.PI) / 180);
+  const halfT = Math.floor(thicknessPx / 2);
+  for (let x = Math.max(0, x0); x <= Math.min(width - 1, x1); x++) {
+    const yc = Math.round(my + (x - mx) * tanA);
+    for (let dy = -halfT; dy < thicknessPx - halfT; dy++) {
+      const y = yc + dy;
+      if (y < 0 || y >= height) continue;
+      const idx = (y * width + x) * 4;
+      rgba[idx] = 30;
+      rgba[idx + 1] = 35;
+      rgba[idx + 2] = 45;
+      rgba[idx + 3] = 255;
+    }
+  }
+}
+
 describe('ML Classifier (MLP)', () => {
   it('classifies blank signature lines and date lines accurately while rejecting distractors', () => {
     const sigRes = classifyCandidate({
@@ -265,5 +295,89 @@ describe('Vision/ML Page Analyzer & Bipartite Pairing', () => {
     expect(dates.length).toBe(1);
     expect(sigs.some((s) => s.source === 'acroform')).toBe(true);
     expect(dates[0].pairedFieldId).toBeTruthy();
+  });
+
+  it('auto-rotates fields to match tilted signature and date lines (both CW and CCW) and keeps straight lines at 0°', () => {
+    const w = 1000;
+    const h = 1280;
+
+    // 1. Positive CW tilt (+4.5°)
+    const cwRgba = createBlankPage(w, h);
+    drawSlantedLine(cwRgba, w, h, 0.14, 0.54, 0.72, 4.5, 3);
+    drawSlantedLine(cwRgba, w, h, 0.62, 0.86, 0.745, 4.5, 3);
+    const cwFields = analyzePageWithVisionML({
+      pageIndex: 0,
+      rgba: cwRgba,
+      width: w,
+      height: h,
+      textTokens: [
+        { text: 'IN WITNESS WHEREOF', rect: { x: 0.12, y: 0.58, width: 0.3, height: 0.015 }, source: 'pdf-text' },
+        { text: 'Client Signature', rect: { x: 0.14, y: 0.724, width: 0.18, height: 0.014 }, source: 'pdf-text' },
+        { text: 'Date', rect: { x: 0.62, y: 0.748, width: 0.06, height: 0.014 }, source: 'pdf-text' },
+      ],
+      acroFormFields: [],
+    });
+    const cwSig = cwFields.find((f) => f.kind === 'signature');
+    const cwDate = cwFields.find((f) => f.kind === 'date');
+    expect(cwSig).toBeTruthy();
+    expect(cwDate).toBeTruthy();
+    expect(Math.abs((cwSig!.rotation ?? 0) - 4.5)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs((cwDate!.rotation ?? 0) - 4.5)).toBeLessThanOrEqual(0.6);
+
+    // 2. Negative CCW tilt (-6.0°)
+    const ccwRgba = createBlankPage(w, h);
+    drawSlantedLine(ccwRgba, w, h, 0.14, 0.54, 0.74, -6.0, 3);
+    drawSlantedLine(ccwRgba, w, h, 0.62, 0.86, 0.705, -6.0, 3);
+    const ccwFields = analyzePageWithVisionML({
+      pageIndex: 0,
+      rgba: ccwRgba,
+      width: w,
+      height: h,
+      textTokens: [
+        { text: 'IN WITNESS WHEREOF', rect: { x: 0.12, y: 0.56, width: 0.3, height: 0.015 }, source: 'pdf-text' },
+        { text: 'Authorized Signature', rect: { x: 0.14, y: 0.752, width: 0.2, height: 0.014 }, source: 'pdf-text' },
+        { text: 'Date', rect: { x: 0.62, y: 0.72, width: 0.06, height: 0.014 }, source: 'pdf-text' },
+      ],
+      acroFormFields: [],
+    });
+    const ccwSig = ccwFields.find((f) => f.kind === 'signature');
+    const ccwDate = ccwFields.find((f) => f.kind === 'date');
+    expect(ccwSig).toBeTruthy();
+    expect(ccwDate).toBeTruthy();
+    expect(Math.abs((ccwSig!.rotation ?? 0) - -6.0)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs((ccwDate!.rotation ?? 0) - -6.0)).toBeLessThanOrEqual(0.6);
+  });
+
+  it('detects locally slanted signature lines on a straight page and propagates rotated underscore text angles', () => {
+    const w = 1000;
+    const h = 1280;
+    const rgba = createBlankPage(w, h);
+
+    // Straight horizontal header/divider lines keep global page skew at 0°
+    drawHorizontalLine(rgba, w, h, 0.08, 0.92, 0.12, 3);
+    drawHorizontalLine(rgba, w, h, 0.08, 0.92, 0.24, 3);
+    drawHorizontalLine(rgba, w, h, 0.08, 0.92, 0.36, 3);
+    // Individually slanted signature line at -9.5°
+    drawSlantedLine(rgba, w, h, 0.14, 0.52, 0.68, -9.5, 3);
+
+    const fields = analyzePageWithVisionML({
+      pageIndex: 0,
+      rgba,
+      width: w,
+      height: h,
+      textTokens: [
+        { text: 'IN WITNESS WHEREOF', rect: { x: 0.1, y: 0.52, width: 0.3, height: 0.015 }, source: 'pdf-text' },
+        { text: 'Client Signature', rect: { x: 0.14, y: 0.71, width: 0.18, height: 0.014 }, source: 'pdf-text' },
+        { text: 'Date: ______________', rect: { x: 0.58, y: 0.82, width: 0.28, height: 0.016 }, source: 'pdf-text', angleDeg: 5.2 },
+      ],
+      acroFormFields: [],
+    });
+
+    const sig = fields.find((f) => f.kind === 'signature');
+    const date = fields.find((f) => f.kind === 'date');
+    expect(sig).toBeTruthy();
+    expect(Math.abs((sig!.rotation ?? 0) - -9.5)).toBeLessThanOrEqual(0.7);
+    expect(date).toBeTruthy();
+    expect(date!.rotation).toBe(5.2);
   });
 });
