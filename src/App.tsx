@@ -231,7 +231,7 @@ export function App() {
     if (field.kind === 'signature' && !sigToUse) {
       setPendingFieldAfterAsset(field);
       openStudio('signature');
-      return pushToast({ tone: 'info', title: 'Set up your signature once', description: 'Upload or draw a signature, then SignFlow will stamp this field.' });
+      return pushToast({ tone: 'info', title: 'Set up your signature once', description: 'Upload or draw a signature, then Yellowtab will stamp this field.' });
     }
     if (field.kind === 'initials' && !initToUse) {
       setPendingFieldAfterAsset(field);

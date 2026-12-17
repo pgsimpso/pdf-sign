@@ -87,7 +87,7 @@ export async function runLocalOcrOnCanvas(canvas: HTMLCanvasElement): Promise<Te
       skew, w, h
     );
   } catch (err) {
-    console.warn('[SignFlow] Local OCR fallback unavailable:', err);
+    console.warn('[Yellowtab] Local OCR fallback unavailable:', err);
     return [];
   }
 }

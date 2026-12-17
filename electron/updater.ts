@@ -66,7 +66,7 @@ function normalizeReleaseNotes(notes: UpdateInfo['releaseNotes']): string | unde
 }
 
 function supportsInPlaceAutoDownload(): boolean {
-  if (!app.isPackaged && process.env.SIGNFLOW_DEV_UPDATER !== '1') return false;
+  if (!app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER !== '1') return false;
   if (process.platform === 'win32') return !process.env.PORTABLE_EXECUTABLE_DIR;
   if (process.platform === 'linux') return Boolean(process.env.APPIMAGE);
   if (process.platform === 'darwin') return true;
@@ -97,11 +97,11 @@ export class AppUpdaterController {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.autoRunAppAfterInstall = true;
 
-    if (process.env.SIGNFLOW_DEV_UPDATER === '1') {
+    if (process.env.YELLOWTAB_DEV_UPDATER === '1') {
       autoUpdater.forceDevUpdateConfig = true;
     }
 
-    const customUrl = process.env.SIGNFLOW_UPDATE_URL?.trim();
+    const customUrl = process.env.YELLOWTAB_UPDATE_URL?.trim();
     if (customUrl) {
       autoUpdater.setFeedURL({ provider: 'generic', url: customUrl });
     }
@@ -117,7 +117,7 @@ export class AppUpdaterController {
       this.updateState({
         phase: 'available',
         latestVersion: info.version,
-        releaseName: info.releaseName || `SignFlow ${tag}`,
+        releaseName: info.releaseName || `Yellowtab ${tag}`,
         releaseNotes: normalizeReleaseNotes(info.releaseNotes),
         releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
         canAutoDownload: supportsInPlaceAutoDownload(),
@@ -151,7 +151,7 @@ export class AppUpdaterController {
       this.updateState({
         phase: 'downloaded',
         latestVersion: info.version,
-        releaseName: info.releaseName || `SignFlow ${tag}`,
+        releaseName: info.releaseName || `Yellowtab ${tag}`,
         releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
         percent: 100,
         error: undefined,
@@ -190,7 +190,7 @@ export class AppUpdaterController {
   }
 
   async checkForUpdates(silent = false): Promise<UpdateState> {
-    if (!app.isPackaged && process.env.SIGNFLOW_DEV_UPDATER !== '1') {
+    if (!app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER !== '1') {
       if (!silent) {
         this.updateState({
           phase: 'unsupported',

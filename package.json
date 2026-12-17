@@ -1,5 +1,5 @@
 {
-  "name": "signflow-pdf",
+  "name": "yellowtab-pdf",
   "version": "1.0.0",
   "license": "MIT",
   "description": "Cross-platform desktop app bringing DocuSign's click-to-sign UX to any arbitrary PDF with auto-extracted signatures and Vision/ML field detection.",

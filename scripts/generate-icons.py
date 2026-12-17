@@ -1,4 +1,4 @@
-"""Generate cross-platform SignFlow app icons (PNG, ICO, ICNS) in build/."""
+"""Generate cross-platform Yellowtab app icons (PNG, ICO, ICNS) in build/."""
 from pathlib import Path
 import math
 import struct
@@ -89,7 +89,7 @@ def render_icon(size: int = 1024) -> Image.Image:
     for px, py in pts:
         draw.ellipse([px - r, py - r, px + r, py + r], fill=(27, 42, 74, 255))
 
-    # Golden SignFlow badge + pen nib on bottom-right (#F5B800)
+    # Golden Yellowtab badge + pen nib on bottom-right (#F5B800)
     cx = int(ss * 0.675)
     cy = int(ss * 0.675)
     badge_r = int(ss * 0.195)

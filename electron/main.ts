@@ -37,7 +37,7 @@ const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
 let mainWindow: BrowserWindow | null = null;
 let updater: AppUpdaterController | null = null;
 let ocrWorkerPromise: Promise<import('tesseract.js').Worker> | null = null;
-const storeDir = () => path.join(app.getPath('userData'), 'signflow-vault');
+const storeDir = () => path.join(app.getPath('userData'), 'yellowtab-vault');
 const sigsDir = () => path.join(storeDir(), 'signatures');
 const metaPath = () => path.join(storeDir(), 'store.json');
 
@@ -135,7 +135,7 @@ function resolveWindowIcon(): string | undefined {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1380, height: 900, minWidth: 960, minHeight: 640, title: 'SignFlow — Click-to-Sign PDF', backgroundColor: '#f1f5f9',
+    width: 1380, height: 900, minWidth: 960, minHeight: 640, title: 'Yellowtab — Click-to-Sign PDF', backgroundColor: '#f1f5f9',
     icon: resolveWindowIcon(),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
   });

@@ -30,7 +30,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-14 lg:gap-20 items-start">
         <div className="lg:col-span-7 space-y-8">
           <div className="space-y-3">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-700">SignFlow</div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-700">Yellowtab</div>
             <h1 className="text-4xl font-semibold text-slate-950 tracking-[-0.025em] leading-[1.1]">Click-to-Sign PDFs</h1>
             <p className="text-[15px] text-slate-500 leading-relaxed max-w-md pt-0.5">
               Vision and ML detect signature blanks and paired date lines on load.

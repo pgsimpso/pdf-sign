@@ -1,6 +1,6 @@
-appId: com.signflow.desktop
-productName: SignFlow
-copyright: Copyright © 2026 SignFlow
+appId: com.yellowtab.desktop
+productName: Yellowtab
+copyright: Copyright © 2026 Yellowtab
 
 directories:
   buildResources: build
@@ -58,8 +58,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: SignFlow
-  uninstallDisplayName: SignFlow
+  shortcutName: Yellowtab
+  uninstallDisplayName: Yellowtab
   deleteAppDataOnUninstall: false
   runAfterFinish: true
   artifactName: "${productName}-Setup-${version}-win-${arch}.${ext}"

@@ -71,7 +71,7 @@ jobs:
       - name: Upload installer build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: signflow-${{ matrix.label }}
+          name: yellowtab-${{ matrix.label }}
           path: |
             release/*.exe
             release/*.dmg

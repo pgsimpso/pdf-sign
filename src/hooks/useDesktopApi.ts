@@ -15,7 +15,7 @@ const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
   autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : true,
 });
 
-const STORAGE_KEY = 'signflow_desktop_fallback_store_v1';
+const STORAGE_KEY = 'yellowtab_desktop_fallback_store_v1';
 
 const createWebFallbackApi = (): DesktopApi => ({
   isElectron: false,

@@ -53,7 +53,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="w-7 h-7 rounded-md bg-sign-gold text-slate-950 flex items-center justify-center">
             <PenTool className="w-3.5 h-3.5 stroke-[2.5]" />
           </div>
-          <span className="font-semibold text-sm tracking-tight whitespace-nowrap hidden md:inline">SignFlow</span>
+          <span className="font-semibold text-sm tracking-tight whitespace-nowrap hidden md:inline">Yellowtab</span>
         </div>
 
         <button type="button" onClick={onOpenPdf} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-slate-100 transition shrink-0 whitespace-nowrap">

@@ -1,6 +1,6 @@
-# SignFlow — Cross-Platform Click-to-Sign PDF Desktop App
+# Yellowtab — Cross-Platform Click-to-Sign PDF Desktop App
 
-SignFlow brings DocuSign's guided click-to-sign experience to **any arbitrary PDF** — contracts, NDAs, leases, forms, and scanned PDFs — with local auto-extracted transparent signatures and Vision/ML hotspot detection.
+Yellowtab brings DocuSign's guided click-to-sign experience to **any arbitrary PDF** — contracts, NDAs, leases, forms, and scanned PDFs — with local auto-extracted transparent signatures and Vision/ML hotspot detection.
 
 ## Key Features
 
@@ -8,7 +8,7 @@ SignFlow brings DocuSign's guided click-to-sign experience to **any arbitrary PD
   - Upload any photo, scan, or screenshot of your signature on paper (or dark-mode screen).
   - Adaptive 2-pass local illumination removal strips uneven lighting and shadows, preserves smooth anti-aliased ink with zero white halo, despeckles noise, and tightly auto-crops to transparent PNG.
   - Fine-tune ink finish (`Original Ink`, `Ink Black`, `Classic Blue`, `Executive Navy`), background sensitivity, and stroke weight — or draw directly on a velocity-weighted signature pad.
-  - Persists your signature vault locally in the OS application data directory (`userData/signflow-vault`) across launches.
+  - Persists your signature vault locally in the OS application data directory (`userData/yellowtab-vault`) across launches.
 - **100% Local Offline Vision/ML Signature & Paired Date Detection on Load**:
   - **Built-in Offline Local Vision + ML Engine**: Runs strictly locally on standard laptop CPUs with zero cloud calls or API keys. Combines pixel-level horizontal rule & whitespace analysis, PDF text & native AcroForm inspection, automatic local neural OCR fallback (`Tesseract.js`) for scanned/image-only PDFs, a 16-feature Multi-Layer Perceptron (`MLP`) classifier, and bipartite spatial pairing to match each signature blank to its paired date blank (supporting side-by-side rows, stacked vertical blocks, and multi-party columns while ignoring distractors like *Printed Name*, *Title*, or already-filled dates).
 - **DocuSign Click-to-Sign UX & Lossless Save**:
@@ -41,9 +41,9 @@ npm run package:linux   # Linux AppImage + DEB + latest-linux.yml (run on Linux)
 
 ## Installers & Auto-Updates
 
-SignFlow uses `electron-builder` and `electron-updater` to distribute native installers for **Windows** (NSIS wizard `.exe` + Portable `.exe`), **macOS** (`.dmg` + `.zip`), and **Linux** (`.AppImage` + `.deb`), with automatic update checks backed by **GitHub Releases**.
+Yellowtab uses `electron-builder` and `electron-updater` to distribute native installers for **Windows** (NSIS wizard `.exe` + Portable `.exe`), **macOS** (`.dmg` + `.zip`), and **Linux** (`.AppImage` + `.deb`), with automatic update checks backed by **GitHub Releases**.
 
-- **Default Behavior**: Every launch silently checks GitHub Releases for a newer version. When an update is available, SignFlow displays a top banner with a **Download** button, shows download progress, and prompts **Restart Now** (or installs automatically on next quit).
+- **Default Behavior**: Every launch silently checks GitHub Releases for a newer version. When an update is available, Yellowtab displays a top banner with a **Download** button, shows download progress, and prompts **Restart Now** (or installs automatically on next quit).
 - **Opt Out / Manual Check**: Open **Settings → Updates** to toggle **Check on launch** off or click **Check Now** anytime.
 - **Configuring Your Hosting Repo**:
   1. Set your GitHub `owner` and `repo` in `electron-builder.yml` (under `publish:`) and update `repository` / `homepage` in `package.json`.
@@ -52,4 +52,4 @@ SignFlow uses `electron-builder` and `electron-updater` to distribute native ins
      npm version patch
      git push origin master --follow-tags
      ```
-  3. *(Optional)* To point the app at a custom static HTTP server (S3, Cloudflare R2, etc.) instead of GitHub Releases, set `SIGNFLOW_UPDATE_URL=https://your-host/updates/` at runtime or change `publish` in `electron-builder.yml` to `provider: generic`.
+  3. *(Optional)* To point the app at a custom static HTTP server (S3, Cloudflare R2, etc.) instead of GitHub Releases, set `YELLOWTAB_UPDATE_URL=https://your-host/updates/` at runtime or change `publish` in `electron-builder.yml` to `provider: generic`.
