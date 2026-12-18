@@ -1,4 +1,4 @@
-import type { AppSettings, DesktopApi, PersistedStore } from '../types';
+import type { AppSettings, DesktopApi, LoadedSession, PersistedStore, SessionSaveRequest, SessionSummary } from '../types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultDateFormat: 'MM/DD/YYYY',
@@ -17,6 +17,165 @@ const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
 });
 
 const STORAGE_KEY = 'yellowtab_desktop_fallback_store_v1';
+const WEB_SESSION_DB = 'yellowtab_sessions_v1';
+const WEB_SESSION_STORE = 'sessions';
+const WEB_MAX_SESSIONS = 10;
+
+interface WebSessionRecord {
+  id: string;
+  summary: SessionSummary;
+  pdfBytes: Uint8Array;
+  stamps: SessionSaveRequest['stamps'];
+  zoom?: number;
+  scrollTop?: number;
+}
+
+function openWebSessionDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(WEB_SESSION_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(WEB_SESSION_STORE)) {
+          db.createObjectStore(WEB_SESSION_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbReq<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function webListSessions(): Promise<SessionSummary[]> {
+  const db = await openWebSessionDb();
+  if (!db) return [];
+  try {
+    const tx = db.transaction(WEB_SESSION_STORE, 'readonly');
+    const all = (await idbReq(tx.objectStore(WEB_SESSION_STORE).getAll())) as WebSessionRecord[];
+    return all
+      .map((r) => r.summary)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+async function webSaveSession(request: SessionSaveRequest): Promise<SessionSummary> {
+  const now = new Date().toISOString();
+  const stampCount = request.stamps.filter((s) => s.kind !== 'text' || Boolean(s.text?.trim())).length;
+  const fallbackSummary: SessionSummary = {
+    id: request.id,
+    fileName: request.fileName,
+    sourceFilePath: request.sourceFilePath,
+    pageCount: request.pageCount,
+    stampCount,
+    createdAt: now,
+    updatedAt: now,
+    lastExportedAt: request.lastExportedAt ?? null,
+    hasUnsavedChanges: request.hasUnsavedChanges,
+  };
+  const db = await openWebSessionDb();
+  if (!db) return fallbackSummary;
+  try {
+    const tx = db.transaction(WEB_SESSION_STORE, 'readwrite');
+    const store = tx.objectStore(WEB_SESSION_STORE);
+    const existing = (await idbReq(store.get(request.id))) as WebSessionRecord | undefined;
+    const pdfBytes = request.pdfBytes ? new Uint8Array(request.pdfBytes) : existing?.pdfBytes;
+    if (!pdfBytes) throw new Error('Missing PDF bytes for new session.');
+    const summary: SessionSummary = {
+      ...fallbackSummary,
+      sourceFilePath: request.sourceFilePath ?? existing?.summary.sourceFilePath,
+      createdAt: existing?.summary.createdAt ?? now,
+      lastExportedAt: request.lastExportedAt !== undefined ? request.lastExportedAt : (existing?.summary.lastExportedAt ?? null),
+    };
+    const record: WebSessionRecord = {
+      id: request.id,
+      summary,
+      pdfBytes,
+      stamps: request.stamps,
+      zoom: request.zoom ?? existing?.zoom,
+      scrollTop: request.scrollTop ?? existing?.scrollTop,
+    };
+    await idbReq(store.put(record));
+
+    const all = (await idbReq(store.getAll())) as WebSessionRecord[];
+    if (all.length > WEB_MAX_SESSIONS) {
+      const candidates = all
+        .filter((r) => r.id !== request.id)
+        .sort((a, b) => {
+          const aClean = !a.summary.hasUnsavedChanges && Boolean(a.summary.lastExportedAt) ? 0 : 1;
+          const bClean = !b.summary.hasUnsavedChanges && Boolean(b.summary.lastExportedAt) ? 0 : 1;
+          if (aClean !== bClean) return aClean - bClean;
+          return Date.parse(a.summary.updatedAt) - Date.parse(b.summary.updatedAt);
+        });
+      for (const victim of candidates.slice(0, all.length - WEB_MAX_SESSIONS)) {
+        await idbReq(store.delete(victim.id));
+      }
+    }
+    return summary;
+  } finally {
+    db.close();
+  }
+}
+
+async function webLoadSession(sessionId: string): Promise<LoadedSession | null> {
+  const db = await openWebSessionDb();
+  if (!db) return null;
+  try {
+    const tx = db.transaction(WEB_SESSION_STORE, 'readonly');
+    const record = (await idbReq(tx.objectStore(WEB_SESSION_STORE).get(sessionId))) as WebSessionRecord | undefined;
+    if (!record) return null;
+    return {
+      summary: record.summary,
+      pdfBytes: new Uint8Array(record.pdfBytes),
+      stamps: record.stamps,
+      zoom: record.zoom,
+      scrollTop: record.scrollTop,
+    };
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+async function webDeleteSession(sessionId: string): Promise<void> {
+  const db = await openWebSessionDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(WEB_SESSION_STORE, 'readwrite');
+    await idbReq(tx.objectStore(WEB_SESSION_STORE).delete(sessionId));
+  } catch {
+    // ignore
+  } finally {
+    db.close();
+  }
+}
+
+async function webClearSessions(): Promise<void> {
+  const db = await openWebSessionDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(WEB_SESSION_STORE, 'readwrite');
+    await idbReq(tx.objectStore(WEB_SESSION_STORE).clear());
+  } catch {
+    // ignore
+  } finally {
+    db.close();
+  }
+}
 
 const createWebFallbackApi = (): DesktopApi => ({
   isElectron: false,
@@ -59,6 +218,11 @@ const createWebFallbackApi = (): DesktopApi => ({
     const cur = await this.loadStore();
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...cur, settings: sanitize(settings) }));
   },
+  listSessions: webListSessions,
+  saveSession: webSaveSession,
+  loadSession: webLoadSession,
+  deleteSession: webDeleteSession,
+  clearSessions: webClearSessions,
 });
 
 let cachedApi: DesktopApi | null = null;

@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { AppUpdaterController, type UpdateChannel } from './updater';
 import { normalizeUpdateChannel } from './releaseTrack';
+import { SessionStore, type SessionSaveRequest } from './sessionStore';
 
 interface SigBase {
   id: string; name: string; width: number; height: number; createdAt: string;
@@ -38,9 +39,12 @@ const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
 
 let mainWindow: BrowserWindow | null = null;
 let updater: AppUpdaterController | null = null;
+let sessionStore: SessionStore | null = null;
 const storeDir = () => path.join(app.getPath('userData'), 'yellowtab-vault');
 const sigsDir = () => path.join(storeDir(), 'signatures');
+const sessionsDir = () => path.join(storeDir(), 'sessions');
 const metaPath = () => path.join(storeDir(), 'store.json');
+const getSessionStore = () => (sessionStore ??= new SessionStore(sessionsDir()));
 
 async function readMeta(): Promise<DiskMeta> {
   await fs.mkdir(sigsDir(), { recursive: true });
@@ -147,6 +151,14 @@ function registerIpc() {
       updater?.setChannel(meta.settings.updateChannel);
     }
   });
+  ipcMain.handle('session:list', () => getSessionStore().listSessions());
+  ipcMain.handle('session:save', (_e, request: SessionSaveRequest) => getSessionStore().saveSession(request));
+  ipcMain.on('session:flush-sync', (event, request: SessionSaveRequest) => {
+    event.returnValue = getSessionStore().saveSessionSync(request);
+  });
+  ipcMain.handle('session:load', (_e, sessionId: string) => getSessionStore().loadSession(sessionId));
+  ipcMain.handle('session:delete', (_e, sessionId: string) => getSessionStore().deleteSession(sessionId));
+  ipcMain.handle('session:clear', () => getSessionStore().clearSessions());
   ipcMain.handle('updater:get-state', () => updater?.getState() ?? null);
   ipcMain.handle('updater:check', (_e, silent?: boolean) => updater?.checkForUpdates(Boolean(silent)) ?? null);
   ipcMain.handle('updater:download', () => updater?.downloadUpdate() ?? { ok: false, error: 'Updater not ready.' });

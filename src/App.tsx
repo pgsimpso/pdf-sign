@@ -1,11 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
-import type { AppSettings, AssetKind, PdfPageInfo, PlacedStamp, SignatureAsset, UpdateState } from './types';
+import type {
+  AppSettings,
+  AssetKind,
+  PdfPageInfo,
+  PlacedStamp,
+  SessionSaveRequest,
+  SessionSaveStatus,
+  SessionSummary,
+  SignatureAsset,
+  UpdateState,
+} from './types';
 import { DEFAULT_SETTINGS, getDesktopApi } from './hooks/useDesktopApi';
 import { loadPdfDocument } from './lib/pdfLoader';
 import { exportSignedPdf } from './lib/pdfExporter';
 import { getTodayFormatted } from './lib/dateUtils';
 import { clamp } from './lib/mathUtils';
+import { filterRestorableStamps, upsertSessionSummary } from './lib/sessionUtils';
 import { TopBar, type ActivePlacementTool } from './components/TopBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { PdfWorkspace } from './components/PdfWorkspace';
@@ -17,12 +28,18 @@ import type { PlacementTool } from './components/PageOverlay';
 
 const uid = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 const isPdf = (f: File) => f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf';
+const AUTOSAVE_DEBOUNCE_MS = 350;
 
 export function App() {
   const api = getDesktopApi();
   const [signatures, setSignatures] = useState<SignatureAsset[]>([]);
   const [settings, setSettings] = useState<AppSettings>({ ...DEFAULT_SETTINGS });
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [resumingSessionId, setResumingSessionId] = useState<string | null>(null);
+
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [sourceFilePath, setSourceFilePath] = useState<string | undefined>(undefined);
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pages, setPages] = useState<PdfPageInfo[]>([]);
@@ -44,18 +61,39 @@ export function App() {
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
 
+  const [lastExportedAt, setLastExportedAt] = useState<string | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SessionSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const sessionPersistedRef = useRef(false);
+  const dirtyForSaveRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const lastLoadedStampsRef = useRef<PlacedStamp[]>(stamps);
+  const lastLoadedZoomRef = useRef<number>(zoom);
+  const pendingScrollRestoreRef = useRef<number | null>(null);
+  const savedScrollTopRef = useRef<number>(0);
 
   const fullSignatures = signatures.filter((s) => (s.assetKind ?? 'signature') === 'signature');
   const initialAssets = signatures.filter((s) => s.assetKind === 'initials');
   const activeSignature = fullSignatures.find((s) => s.id === settings.activeSignatureId) ?? fullSignatures[0] ?? null;
   const activeInitials = initialAssets.find((s) => s.id === settings.activeInitialsId) ?? initialAssets[0] ?? null;
 
-  const pushToast = (toast: Omit<ToastItem, 'id'>) => {
+  const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = uid('toast');
     setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 6500);
-  };
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await api.listSessions();
+      setSessions(list);
+    } catch {
+      // Non-fatal
+    }
+  }, [api]);
 
   useEffect(() => {
     let mounted = true;
@@ -70,6 +108,9 @@ export function App() {
         activeSignatureId: s.settings.activeSignatureId || sigList[0]?.id || null,
         activeInitialsId: s.settings.activeInitialsId || initList[0]?.id || null,
       });
+    }).catch(() => {});
+    api.listSessions().then((list) => {
+      if (mounted) setSessions(list);
     }).catch(() => {});
     return () => { mounted = false; };
   }, [api]);
@@ -93,46 +134,334 @@ export function App() {
     };
   }, [api]);
 
+  const buildSessionSnapshotRef = useRef<
+    (overrides?: Partial<Pick<SessionSaveRequest, 'hasUnsavedChanges' | 'lastExportedAt' | 'stamps'>>) => SessionSaveRequest | null
+  >(() => null);
+
+  buildSessionSnapshotRef.current = (overrides) => {
+    if (!activeSessionId || !fileName || !pdfBytes) return null;
+    const nextStamps = overrides?.stamps ?? stamps;
+    const scrollTop = Math.max(0, Math.round(scrollContainerRef.current?.scrollTop ?? 0));
+    const req: SessionSaveRequest = {
+      id: activeSessionId,
+      fileName,
+      sourceFilePath,
+      pageCount: pages.length,
+      stamps: nextStamps,
+      zoom,
+      scrollTop,
+      lastExportedAt: overrides?.lastExportedAt !== undefined ? overrides.lastExportedAt : lastExportedAt,
+      hasUnsavedChanges: overrides?.hasUnsavedChanges !== undefined ? overrides.hasUnsavedChanges : hasUnsavedChanges,
+    };
+    if (!sessionPersistedRef.current) {
+      req.pdfBytes = pdfBytes;
+    }
+    return req;
+  };
+
+  const clearPendingSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const persistSnapshot = useCallback(
+    async (
+      overrides?: Partial<Pick<SessionSaveRequest, 'hasUnsavedChanges' | 'lastExportedAt' | 'stamps'>>
+    ): Promise<void> => {
+      clearPendingSaveTimer();
+      const snapshot = buildSessionSnapshotRef.current(overrides);
+      if (!snapshot) return;
+      const savingId = snapshot.id;
+      setSaveStatus('saving');
+      try {
+        const summary = await api.saveSession(snapshot);
+        if (buildSessionSnapshotRef.current()?.id === savingId) {
+          sessionPersistedRef.current = true;
+          dirtyForSaveRef.current = false;
+          savedScrollTopRef.current = snapshot.scrollTop ?? 0;
+          setSaveStatus('saved');
+          setLastSavedAt(summary.updatedAt);
+        }
+        setSessions((prev) => upsertSessionSummary(prev, summary));
+      } catch {
+        if (buildSessionSnapshotRef.current()?.id === savingId) {
+          setSaveStatus('error');
+        }
+      }
+    },
+    [api, clearPendingSaveTimer]
+  );
+
+  const flushActiveSessionAsync = useCallback(async () => {
+    clearPendingSaveTimer();
+    const snapshot = buildSessionSnapshotRef.current();
+    if (!snapshot) return;
+    const scrollChanged =
+      sessionPersistedRef.current &&
+      Math.abs((snapshot.scrollTop ?? 0) - savedScrollTopRef.current) > 24;
+    if (!dirtyForSaveRef.current && !scrollChanged) return;
+    if (!sessionPersistedRef.current && snapshot.stamps.length === 0) return;
+    await persistSnapshot();
+  }, [clearPendingSaveTimer, persistSnapshot]);
+
+  const flushActiveSessionOnUnload = useCallback(() => {
+    clearPendingSaveTimer();
+    const snapshot = buildSessionSnapshotRef.current();
+    if (!snapshot) return;
+    const scrollChanged =
+      sessionPersistedRef.current &&
+      Math.abs((snapshot.scrollTop ?? 0) - savedScrollTopRef.current) > 24;
+    if (!dirtyForSaveRef.current && !scrollChanged) return;
+    if (!sessionPersistedRef.current && snapshot.stamps.length === 0) return;
+    if (api.flushSessionSync) {
+      const ok = api.flushSessionSync(snapshot);
+      if (ok) {
+        sessionPersistedRef.current = true;
+        dirtyForSaveRef.current = false;
+        savedScrollTopRef.current = snapshot.scrollTop ?? 0;
+      }
+    } else {
+      void api.saveSession(snapshot);
+    }
+  }, [api, clearPendingSaveTimer]);
+
+  // Auto-save whenever stamps are modified by the user
+  useEffect(() => {
+    if (!activeSessionId || !pdfBytes) return;
+    if (stamps === lastLoadedStampsRef.current) return;
+    if (!sessionPersistedRef.current && stamps.length === 0) return;
+
+    dirtyForSaveRef.current = true;
+    setHasUnsavedChanges(true);
+    clearPendingSaveTimer();
+
+    // Persist immediately on the very first stamp so source.pdf is cached right away
+    const delay = sessionPersistedRef.current ? AUTOSAVE_DEBOUNCE_MS : 0;
+    if (delay === 0) {
+      void persistSnapshot({ hasUnsavedChanges: true });
+      return;
+    }
+    setSaveStatus('saving');
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistSnapshot({ hasUnsavedChanges: true });
+    }, delay);
+  }, [stamps, activeSessionId, pdfBytes, clearPendingSaveTimer, persistSnapshot]);
+
+  // Persist zoom changes for already-tracked sessions without altering hasUnsavedChanges
+  useEffect(() => {
+    if (!activeSessionId || !pdfBytes || !sessionPersistedRef.current) return;
+    if (zoom === lastLoadedZoomRef.current) return;
+    lastLoadedZoomRef.current = zoom;
+    dirtyForSaveRef.current = true;
+    clearPendingSaveTimer();
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistSnapshot();
+    }, 500);
+  }, [zoom, activeSessionId, pdfBytes, clearPendingSaveTimer, persistSnapshot]);
+
+  // Restore scroll position after resuming a session
+  useEffect(() => {
+    if (!pdfDoc || pendingScrollRestoreRef.current === null) return;
+    const targetTop = pendingScrollRestoreRef.current;
+    pendingScrollRestoreRef.current = null;
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = targetTop;
+        savedScrollTopRef.current = targetTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pdfDoc, pages.length]);
+
+  // Flush unsaved edits on window close / page hide / tab hidden
+  useEffect(() => {
+    const onBeforeUnload = () => flushActiveSessionOnUnload();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushActiveSessionAsync();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushActiveSessionOnUnload, flushActiveSessionAsync]);
+
+  useEffect(() => () => clearPendingSaveTimer(), [clearPendingSaveTimer]);
+
   const pushHistory = () =>
     setHistory((prev) => [
       ...prev.slice(-29),
       stamps.map((s) => ({ ...s, rect: { ...s.rect } })),
     ]);
 
-  const handleUndo = () =>
-    setHistory((prev) => {
-      if (!prev.length) return prev;
-      const last = prev[prev.length - 1];
-      setStamps(last);
-      setEditingStampId(null);
-      return prev.slice(0, -1);
-    });
+  const handleUndo = () => {
+    if (!history.length) return;
+    const last = history[history.length - 1];
+    setHistory((prev) => prev.slice(0, -1));
+    setStamps(last);
+    setEditingStampId(null);
+  };
 
   const openStudio = (mode: AssetKind = 'signature') => {
     setStudioMode(mode);
     setShowSigStudio(true);
   };
 
-  const openPdfBytes = async (name: string, bytes: Uint8Array) => {
+  const openPdfBytes = async (name: string, bytes: Uint8Array, filePath?: string) => {
     try {
+      await flushActiveSessionAsync();
       const loaded = await loadPdfDocument(bytes);
+      const freshStamps: PlacedStamp[] = [];
+      lastLoadedStampsRef.current = freshStamps;
+      lastLoadedZoomRef.current = zoom;
+      sessionPersistedRef.current = false;
+      dirtyForSaveRef.current = false;
+      savedScrollTopRef.current = 0;
+      pendingScrollRestoreRef.current = null;
+
+      setActiveSessionId(uid('sess'));
       setFileName(name);
+      setSourceFilePath(filePath);
       setPdfBytes(bytes);
       setPdfDoc(loaded.doc);
       setPages(loaded.pages);
-      setStamps([]);
+      setStamps(freshStamps);
       setHistory([]);
       setSelectedStampId(null);
       setEditingStampId(null);
       setTool('select');
+      setLastExportedAt(null);
+      setHasUnsavedChanges(false);
+      setSaveStatus('idle');
+      setLastSavedAt(null);
     } catch (err) {
       pushToast({ tone: 'error', title: 'Unable to open PDF', description: err instanceof Error ? err.message : 'The file may be corrupted or unsupported.' });
     }
   };
 
+  const handleResumeSession = async (sessionId: string) => {
+    if (sessionId === activeSessionId && pdfDoc) return;
+    setResumingSessionId(sessionId);
+    try {
+      await flushActiveSessionAsync();
+      const loadedSession = await api.loadSession(sessionId);
+      if (!loadedSession) {
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        pushToast({
+          tone: 'error',
+          title: 'Session unavailable',
+          description: 'This saved session could not be loaded and was removed from the list.',
+        });
+        return;
+      }
+      const loadedDoc = await loadPdfDocument(loadedSession.pdfBytes);
+      const restoredStamps = filterRestorableStamps(loadedSession.stamps);
+      const nextZoom =
+        typeof loadedSession.zoom === 'number' && Number.isFinite(loadedSession.zoom)
+          ? clamp(loadedSession.zoom, 0.6, 2.2)
+          : zoom;
+
+      lastLoadedStampsRef.current = restoredStamps;
+      lastLoadedZoomRef.current = nextZoom;
+      sessionPersistedRef.current = true;
+      dirtyForSaveRef.current = false;
+      pendingScrollRestoreRef.current =
+        typeof loadedSession.scrollTop === 'number' && loadedSession.scrollTop > 0
+          ? loadedSession.scrollTop
+          : 0;
+      savedScrollTopRef.current = pendingScrollRestoreRef.current;
+
+      setActiveSessionId(loadedSession.summary.id);
+      setFileName(loadedSession.summary.fileName);
+      setSourceFilePath(loadedSession.summary.sourceFilePath);
+      setPdfBytes(loadedSession.pdfBytes);
+      setPdfDoc(loadedDoc.doc);
+      setPages(loadedDoc.pages);
+      setZoom(nextZoom);
+      setStamps(restoredStamps);
+      setHistory([]);
+      setSelectedStampId(null);
+      setEditingStampId(null);
+      setTool('select');
+      setLastExportedAt(loadedSession.summary.lastExportedAt ?? null);
+      setHasUnsavedChanges(loadedSession.summary.hasUnsavedChanges);
+      setSaveStatus('saved');
+      setLastSavedAt(loadedSession.summary.updatedAt);
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Unable to resume session',
+        description: err instanceof Error ? err.message : 'The saved session may be corrupted.',
+      });
+    } finally {
+      setResumingSessionId(null);
+    }
+  };
+
+  const handleCloseDocument = async () => {
+    await flushActiveSessionAsync();
+    clearPendingSaveTimer();
+    const empty: PlacedStamp[] = [];
+    lastLoadedStampsRef.current = empty;
+    sessionPersistedRef.current = false;
+    dirtyForSaveRef.current = false;
+    pendingScrollRestoreRef.current = null;
+    savedScrollTopRef.current = 0;
+
+    setActiveSessionId(null);
+    setFileName(null);
+    setSourceFilePath(undefined);
+    setPdfBytes(null);
+    setPdfDoc(null);
+    setPages([]);
+    setStamps(empty);
+    setHistory([]);
+    setSelectedStampId(null);
+    setEditingStampId(null);
+    setTool('select');
+    setLastExportedAt(null);
+    setHasUnsavedChanges(false);
+    setSaveStatus('idle');
+    setLastSavedAt(null);
+    await refreshSessions();
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    await api.deleteSession(sessionId);
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (sessionId === activeSessionId) {
+      clearPendingSaveTimer();
+      sessionPersistedRef.current = false;
+      dirtyForSaveRef.current = false;
+      setSaveStatus('idle');
+      setLastSavedAt(null);
+    }
+  };
+
+  const handleClearSessions = async () => {
+    await api.clearSessions();
+    setSessions([]);
+    if (activeSessionId) {
+      clearPendingSaveTimer();
+      sessionPersistedRef.current = false;
+      dirtyForSaveRef.current = false;
+      setSaveStatus('idle');
+      setLastSavedAt(null);
+    }
+  };
+
   const handleOpenPdfDialog = async () => {
     const res = await api.openPdfDialog();
-    if (res) await openPdfBytes(res.fileName, res.bytes);
+    if (res) await openPdfBytes(res.fileName, res.bytes, res.filePath);
   };
 
   const handleDropPdfFile = async (file: File) =>
@@ -258,8 +587,21 @@ export function App() {
       const outName = fileName.replace(/\.pdf$/i, '') + '_signed.pdf';
       const nonEmptyStamps = stamps.filter((s) => s.kind !== 'text' || Boolean(s.text?.trim()));
       const res = await api.savePdfDialog(outName, await exportSignedPdf(pdfBytes, nonEmptyStamps));
-      if (res.saved) pushToast({ tone: 'success', title: 'Signed PDF saved successfully', description: res.filePath || outName, filePath: api.isElectron ? res.filePath : undefined });
-      else if (res.error) pushToast({ tone: 'error', title: 'Failed to save PDF', description: res.error });
+      if (res.saved) {
+        const exportedAt = new Date().toISOString();
+        setLastExportedAt(exportedAt);
+        setHasUnsavedChanges(false);
+        if (sessionPersistedRef.current || nonEmptyStamps.length > 0) {
+          void persistSnapshot({
+            stamps: nonEmptyStamps,
+            lastExportedAt: exportedAt,
+            hasUnsavedChanges: false,
+          });
+        }
+        pushToast({ tone: 'success', title: 'Signed PDF saved successfully', description: res.filePath || outName, filePath: api.isElectron ? res.filePath : undefined });
+      } else if (res.error) {
+        pushToast({ tone: 'error', title: 'Failed to save PDF', description: res.error });
+      }
     } catch (err) {
       pushToast({ tone: 'error', title: 'PDF export failed', description: err instanceof Error ? err.message : String(err) });
     } finally { setIsSaving(false); }
@@ -346,8 +688,12 @@ export function App() {
         zoom={zoom}
         canUndo={history.length > 0}
         isSaving={isSaving}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
         onOpenPdf={() => void handleOpenPdfDialog()}
         onSavePdf={() => void handleSavePdf()}
+        onCloseDocument={() => void handleCloseDocument()}
+        onResumeSession={(id) => void handleResumeSession(id)}
         onOpenSignatureStudio={(mode) => openStudio(mode ?? 'signature')}
         onOpenSettings={() => setShowSettings(true)}
         onCheckUpdates={api.isElectron ? () => {
@@ -366,7 +712,7 @@ export function App() {
           });
         } : undefined}
         onToggleFullscreen={api.isElectron ? () => { void api.toggleFullscreen?.(); } : undefined}
-        onQuitApp={api.isElectron ? () => { void api.quitApp?.(); } : undefined}
+        onQuitApp={api.isElectron ? () => { flushActiveSessionOnUnload(); void api.quitApp?.(); } : undefined}
         onSelectTool={handleSelectTool}
         onZoomChange={setZoom}
         onUndo={handleUndo}
@@ -390,6 +736,10 @@ export function App() {
           editingStampId={editingStampId}
           tool={tool}
           defaultDateFormat={settings.defaultDateFormat}
+          saveStatus={saveStatus}
+          lastSavedAt={lastSavedAt}
+          lastExportedAt={lastExportedAt}
+          hasUnsavedChanges={hasUnsavedChanges}
           onSelectStamp={(id) => {
             if (editingStampId && editingStampId !== id) handleEditStamp(null);
             setSelectedStampId(id);
@@ -405,10 +755,13 @@ export function App() {
         />
       ) : (
         <WelcomeScreen
-          activeSignature={activeSignature}
+          sessions={sessions}
+          resumingSessionId={resumingSessionId}
           onOpenPdf={() => void handleOpenPdfDialog()}
           onDropPdfFile={(f) => void handleDropPdfFile(f)}
-          onOpenSignatureStudio={() => openStudio('signature')}
+          onResumeSession={(id) => void handleResumeSession(id)}
+          onDeleteSession={(id) => void handleDeleteSession(id)}
+          onClearSessions={() => void handleClearSessions()}
         />
       )}
 

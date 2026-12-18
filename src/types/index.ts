@@ -58,6 +58,41 @@ export interface PdfPageInfo { pageIndex: number; width: number; height: number;
 export interface OpenPdfResult { filePath: string; fileName: string; bytes: Uint8Array; }
 export interface SavePdfResult { saved: boolean; filePath?: string; error?: string; }
 
+export interface SessionSummary {
+  id: string;
+  fileName: string;
+  sourceFilePath?: string;
+  pageCount: number;
+  stampCount: number;
+  createdAt: string;
+  updatedAt: string;
+  lastExportedAt?: string | null;
+  hasUnsavedChanges: boolean;
+}
+
+export interface SessionSaveRequest {
+  id: string;
+  fileName: string;
+  sourceFilePath?: string;
+  pageCount: number;
+  stamps: PlacedStamp[];
+  zoom?: number;
+  scrollTop?: number;
+  lastExportedAt?: string | null;
+  hasUnsavedChanges: boolean;
+  pdfBytes?: Uint8Array;
+}
+
+export interface LoadedSession {
+  summary: SessionSummary;
+  pdfBytes: Uint8Array;
+  stamps: PlacedStamp[];
+  zoom?: number;
+  scrollTop?: number;
+}
+
+export type SessionSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
 export interface DesktopApi {
   isElectron: boolean;
   openPdfDialog: () => Promise<OpenPdfResult | null>;
@@ -68,6 +103,12 @@ export interface DesktopApi {
   loadStore: () => Promise<PersistedStore>;
   saveSignatures: (signatures: SignatureAsset[], activeSignatureId: string | null, activeInitialsId?: string | null) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
+  listSessions: () => Promise<SessionSummary[]>;
+  saveSession: (request: SessionSaveRequest) => Promise<SessionSummary>;
+  flushSessionSync?: (request: SessionSaveRequest) => boolean;
+  loadSession: (sessionId: string) => Promise<LoadedSession | null>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  clearSessions: () => Promise<void>;
   getUpdateState?: () => Promise<UpdateState | null>;
   checkForUpdates?: (silent?: boolean) => Promise<UpdateState | null>;
   downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>;

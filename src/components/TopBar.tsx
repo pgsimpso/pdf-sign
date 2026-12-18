@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Menu, FolderOpen, Save, PenTool, Calendar, Type, CaseSensitive,
-  ZoomIn, ZoomOut, RotateCcw, Maximize2, Settings, RefreshCw, LogOut, Undo2, Loader2,
+  ZoomIn, ZoomOut, RotateCcw, Maximize2, Settings, RefreshCw, LogOut, Undo2, Loader2, X, History,
 } from 'lucide-react';
-import type { SignatureAsset } from '../types';
+import type { SessionSummary, SignatureAsset } from '../types';
+import { formatRelativeTime } from '../lib/sessionUtils';
 import type { PlacementTool } from './PageOverlay';
 
 export type ActivePlacementTool = Exclude<PlacementTool, 'select'>;
@@ -20,8 +21,12 @@ interface TopBarProps {
   zoom: number;
   canUndo: boolean;
   isSaving: boolean;
+  sessions: SessionSummary[];
+  activeSessionId: string | null;
   onOpenPdf: () => void;
   onSavePdf: () => void;
+  onCloseDocument: () => void;
+  onResumeSession: (sessionId: string) => void;
   onOpenSignatureStudio: (mode?: 'signature' | 'initials') => void;
   onOpenSettings: () => void;
   onCheckUpdates?: () => void;
@@ -47,7 +52,8 @@ const MENU_ITEM_CLS =
 
 export const TopBar: React.FC<TopBarProps> = ({
   fileName, hasDocument, isDesktop, isBetaBuild, totalStamps, activeSignature, activeInitials, tool, zoom,
-  canUndo, isSaving, onOpenPdf, onSavePdf, onOpenSignatureStudio, onOpenSettings,
+  canUndo, isSaving, sessions, activeSessionId, onOpenPdf, onSavePdf, onCloseDocument, onResumeSession,
+  onOpenSignatureStudio, onOpenSettings,
   onCheckUpdates, onToggleFullscreen, onQuitApp, onSelectTool, onZoomChange, onUndo,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -115,6 +121,62 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <span>Save PDF</span>
                 <span data-shortcut={`${MOD}S`} className="ml-auto text-[11px] font-mono text-slate-400 menu-shortcut" aria-hidden="true" />
               </button>
+              {hasDocument && (
+                <button type="button" role="menuitem" onClick={() => runAction(onCloseDocument)} className={MENU_ITEM_CLS}>
+                  <X className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>Close PDF</span>
+                </button>
+              )}
+
+              {sessions.length > 0 && (
+                <>
+                  <div className="my-1.5 border-t border-slate-100" />
+                  <div className="px-3 pt-1 pb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
+                    <History className="w-3 h-3" />
+                    <span>Recent Sessions</span>
+                  </div>
+                  <div className="max-h-44 overflow-y-auto">
+                    {sessions.slice(0, 5).map((s) => {
+                      const isCurrent = s.id === activeSessionId && hasDocument;
+                      const isExportedClean = !s.hasUnsavedChanges && Boolean(s.lastExportedAt);
+                      return (
+                        <div
+                          key={s.id}
+                          role="menuitem"
+                          tabIndex={0}
+                          onClick={() => runAction(() => { if (!isCurrent) onResumeSession(s.id); })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              runAction(() => { if (!isCurrent) onResumeSession(s.id); });
+                            }
+                          }}
+                          className={`w-full px-3 py-1.5 text-xs flex items-center gap-2 cursor-pointer transition outline-none focus-visible:bg-slate-100 ${
+                            isCurrent
+                              ? 'bg-amber-50/80 text-slate-950 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950 font-medium'
+                          }`}
+                          title={`${s.fileName} · ${s.stampCount} ${s.stampCount === 1 ? 'item' : 'items'}`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isCurrent
+                                ? 'bg-amber-500'
+                                : isExportedClean
+                                  ? 'bg-emerald-500'
+                                  : 'bg-amber-400'
+                            }`}
+                          />
+                          <span className="truncate flex-1">{s.fileName}</span>
+                          <span className="text-[10.5px] text-slate-400 shrink-0">
+                            {isCurrent ? 'Open' : formatRelativeTime(s.updatedAt)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
 
               <div className="my-1.5 border-t border-slate-100" />
 
@@ -172,7 +234,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div
+          onClick={hasDocument ? onCloseDocument : undefined}
+          title={hasDocument ? 'Back to Home' : undefined}
+          className={`flex items-center gap-2.5 shrink-0 ${hasDocument ? 'cursor-pointer hover:opacity-85 transition' : ''}`}
+        >
           <div className="w-7 h-7 rounded-md bg-sign-gold text-slate-950 flex items-center justify-center">
             <PenTool className="w-3.5 h-3.5 stroke-[2.5]" />
           </div>

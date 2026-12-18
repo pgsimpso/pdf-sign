@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
 import { PanelLeftClose, PanelLeftOpen, Trash2, X } from 'lucide-react';
-import type { PdfPageInfo, PlacedStamp } from '../types';
+import type { PdfPageInfo, PlacedStamp, SessionSaveStatus } from '../types';
 import { PageOverlay, type PageOverlayProps, type PlacementTool } from './PageOverlay';
 
 type SharedOverlayProps = Omit<PageOverlayProps, 'pageIndex' | 'pageWidthPx' | 'pageHeightPx'>;
@@ -104,6 +104,10 @@ interface PdfWorkspaceProps extends SharedOverlayProps {
   doc: pdfjsLib.PDFDocumentProxy;
   pages: PdfPageInfo[];
   zoom: number;
+  saveStatus: SessionSaveStatus;
+  lastSavedAt: string | null;
+  lastExportedAt: string | null;
+  hasUnsavedChanges: boolean;
   onJumpToStamp: (stamp: PlacedStamp) => void;
   onCancelTool: () => void;
   scrollContainerRef: React.RefObject<HTMLDivElement>;
@@ -117,7 +121,7 @@ const onActivate = (fn: () => void) => (e: React.KeyboardEvent) => {
 };
 
 export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
-  doc, pages, zoom, onJumpToStamp, onCancelTool, scrollContainerRef, ...overlay
+  doc, pages, zoom, saveStatus, lastSavedAt, lastExportedAt, hasUnsavedChanges, onJumpToStamp, onCancelTool, scrollContainerRef, ...overlay
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
@@ -225,6 +229,38 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               </ul>
             </section>
           </div>
+
+          {(saveStatus !== 'idle' || Boolean(lastExportedAt)) && (
+            <div
+              className="shrink-0 border-t border-slate-200/80 px-5 py-2.5 flex items-center gap-2 text-[11px] text-slate-500"
+              title={
+                lastSavedAt
+                  ? `Session auto-saved locally at ${new Date(lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+                  : undefined
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  saveStatus === 'saving'
+                    ? 'bg-amber-400 animate-pulse'
+                    : saveStatus === 'error'
+                      ? 'bg-rose-500'
+                      : !hasUnsavedChanges && lastExportedAt
+                        ? 'bg-emerald-500'
+                        : 'bg-sky-500'
+                }`}
+              />
+              <span className="truncate">
+                {saveStatus === 'saving'
+                  ? 'Saving draft…'
+                  : saveStatus === 'error'
+                    ? 'Auto-save unavailable'
+                    : !hasUnsavedChanges && lastExportedAt
+                      ? 'PDF exported'
+                      : 'Session auto-saved'}
+              </span>
+            </div>
+          )}
         </aside>
       )}
 

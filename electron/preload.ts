@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveSignatures: (signatures: unknown[], activeSignatureId: string | null, activeInitialsId?: string | null) =>
     ipcRenderer.invoke('store:save-signatures', { signatures, activeSignatureId, activeInitialsId }),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('store:save-settings', settings),
+  listSessions: () => ipcRenderer.invoke('session:list'),
+  saveSession: (request: unknown) => ipcRenderer.invoke('session:save', request),
+  flushSessionSync: (request: unknown) => ipcRenderer.sendSync('session:flush-sync', request),
+  loadSession: (sessionId: string) => ipcRenderer.invoke('session:load', sessionId),
+  deleteSession: (sessionId: string) => ipcRenderer.invoke('session:delete', sessionId),
+  clearSessions: () => ipcRenderer.invoke('session:clear'),
   getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
   checkForUpdates: (silent?: boolean) => ipcRenderer.invoke('updater:check', Boolean(silent)),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
