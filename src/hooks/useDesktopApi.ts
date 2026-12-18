@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   updateChannel: 'stable',
   saveSessions: true,
   clearSessionOnExport: true,
+  flattenOnExport: false,
 };
 
 const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
@@ -18,6 +19,7 @@ const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
   updateChannel: raw?.updateChannel === 'beta' ? 'beta' : 'stable',
   saveSessions: typeof raw?.saveSessions === 'boolean' ? raw.saveSessions : true,
   clearSessionOnExport: typeof raw?.clearSessionOnExport === 'boolean' ? raw.clearSessionOnExport : true,
+  flattenOnExport: typeof raw?.flattenOnExport === 'boolean' ? raw.flattenOnExport : false,
 });
 
 const sanitizeWebStamps = (stamps: SessionSaveRequest['stamps']): SessionSaveRequest['stamps'] =>

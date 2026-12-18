@@ -19,6 +19,15 @@ extraResources:
 
 asar: true
 
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  loadBrowserProcessSpecificV8Snapshot: false
+
 # GitHub Releases auto-update feed (update owner/repo to match your GitHub repository)
 publish:
   - provider: github
@@ -57,6 +66,8 @@ mac:
   category: public.app-category.productivity
   hardenedRuntime: true
   gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
   target:
     - target: dmg

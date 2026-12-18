@@ -1,21 +1,31 @@
+import type * as pdfjsLib from 'pdfjs-dist';
 import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
-import type { NormalizedRect, PlacedStamp } from '../types';
+import type { NormalizedRect, PdfPageInfo, PlacedStamp } from '../types';
 
 export interface PdfSecurityInfo {
   isEncrypted: boolean;
   hasDigitalSignatures: boolean;
 }
 
+export interface RenderedFlattenedPage {
+  width: number;
+  height: number;
+  jpegBytes: Uint8Array;
+}
+
 const isEncryptionError = (err: unknown): boolean =>
   err instanceof Error && (err.name === 'EncryptedPDFError' || /encrypt/i.test(err.message));
 
-const dataUrlToBytes = (url: string) => {
-  if (typeof url !== 'string' || !url.startsWith('data:image/png;base64,')) {
+const dataUrlToBytes = (url: string, expectedPrefix = 'data:image/png;base64,') => {
+  if (typeof url !== 'string' || !url.startsWith(expectedPrefix)) {
     throw new Error('Invalid signature image format.');
   }
   const b64 = url.slice(url.indexOf(',') + 1);
   return typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(b64, 'base64')) : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 };
+
+const normalizeHexColor = (hex?: string): string =>
+  hex && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#172542';
 
 const parseHex = (hex?: string) => {
   if (!hex || !/^#?[0-9a-fA-F]{6}$/.test(hex)) return rgb(0.09, 0.14, 0.26);
@@ -115,4 +125,120 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
     }
   }
   return pdfDoc.save();
+}
+
+export async function buildFlattenedPdfFromPageImages(renderedPages: RenderedFlattenedPage[]): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  // Strip all Info dictionary metadata (Producer, Creator, dates, author, title, etc.)
+  delete pdfDoc.context.trailerInfo.Info;
+
+  for (const pageImg of renderedPages) {
+    const width = Math.max(1, pageImg.width);
+    const height = Math.max(1, pageImg.height);
+    const embedded = await pdfDoc.embedJpg(pageImg.jpegBytes);
+    const page = pdfDoc.addPage([width, height]);
+    page.drawImage(embedded, { x: 0, y: 0, width, height });
+  }
+
+  return pdfDoc.save();
+}
+
+async function loadImageFromPngDataUrl(dataUrl: string, cache: Map<string, HTMLImageElement>): Promise<HTMLImageElement> {
+  if (!dataUrl.startsWith('data:image/png;base64,')) {
+    throw new Error('Invalid signature image format.');
+  }
+  const existing = cache.get(dataUrl);
+  if (existing) return existing;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Failed to decode signature image.'));
+    el.src = dataUrl;
+  });
+  cache.set(dataUrl, img);
+  return img;
+}
+
+export async function exportFlattenedPdf(
+  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  pages: PdfPageInfo[],
+  stamps: PlacedStamp[]
+): Promise<Uint8Array> {
+  const imgCache = new Map<string, HTMLImageElement>();
+  const renderedPages: RenderedFlattenedPage[] = [];
+
+  for (const pageInfo of pages) {
+    const page = await pdfDoc.getPage(pageInfo.pageIndex + 1);
+    const baseVp = page.getViewport({ scale: 1 });
+    const renderScale = Math.min(2, 2400 / Math.max(baseVp.width, baseVp.height, 1));
+    const vp = page.getViewport({ scale: renderScale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Unable to initialize canvas for flattened PDF export.');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      const pageStamps = stamps.filter((s) => s.pageIndex === pageInfo.pageIndex);
+      for (const stamp of pageStamps) {
+        const boxX = stamp.rect.x * canvas.width;
+        const boxY = stamp.rect.y * canvas.height;
+        const boxW = stamp.rect.width * canvas.width;
+        const boxH = stamp.rect.height * canvas.height;
+        const rotDeg = typeof stamp.rotation === 'number' && Number.isFinite(stamp.rotation) ? stamp.rotation : 0;
+
+        ctx.save();
+        if (rotDeg) {
+          ctx.translate(boxX + boxW * 0.5, boxY + boxH * 0.5);
+          ctx.rotate((rotDeg * Math.PI) / 180);
+          ctx.translate(-(boxX + boxW * 0.5), -(boxY + boxH * 0.5));
+        }
+
+        if ((stamp.kind === 'signature' || stamp.kind === 'initials') && stamp.signatureDataUrl) {
+          const img = await loadImageFromPngDataUrl(stamp.signatureDataUrl, imgCache);
+          const imgA = (img.naturalWidth || img.width) / Math.max(1, img.naturalHeight || img.height);
+          const boxA = boxW / Math.max(1, boxH);
+          const drawW = imgA > boxA ? boxW : boxH * imgA;
+          const drawH = imgA > boxA ? boxW / imgA : boxH;
+          const drawX = boxX + (imgA > boxA ? 0 : (boxW - drawW) * 0.5);
+          const drawY = boxY + (imgA > boxA ? boxH - drawH - Math.max(0, (boxH - drawH) * 0.25) : 0);
+          ctx.drawImage(img, drawX, drawY, drawW, drawH);
+        } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
+          const text = stamp.text.trim();
+          const ptScale = canvas.height / Math.max(1, pageInfo.height);
+          const basePt = Math.max(7, Math.min(32, (stamp.fontSizeRatio ?? 0.0145) * pageInfo.height));
+          let fontSizePx = basePt * ptScale;
+          ctx.font = `${fontSizePx}px Helvetica, Arial, sans-serif`;
+          const measured = ctx.measureText(text).width;
+          if (measured > boxW * 0.98 && measured > 0) {
+            fontSizePx = Math.max(7.5 * ptScale, fontSizePx * ((boxW * 0.98) / measured));
+            ctx.font = `${fontSizePx}px Helvetica, Arial, sans-serif`;
+          }
+          ctx.fillStyle = normalizeHexColor(stamp.fontColor);
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(text, boxX + 2 * ptScale, boxY + boxH - Math.max(2 * ptScale, (boxH - fontSizePx) * 0.28));
+        }
+        ctx.restore();
+      }
+
+      const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      renderedPages.push({
+        width: pageInfo.width,
+        height: pageInfo.height,
+        jpegBytes: dataUrlToBytes(jpegDataUrl, 'data:image/jpeg;base64,'),
+      });
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+
+  return buildFlattenedPdfFromPageImages(renderedPages);
 }

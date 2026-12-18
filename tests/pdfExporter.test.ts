@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as zlib from 'node:zlib';
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFArray, degrees } from 'pdf-lib';
 import { generateSampleContractPdf } from '../src/lib/samplePdfGenerator';
-import { exportSignedPdf, inspectPdfSecurity } from '../src/lib/pdfExporter';
+import { buildFlattenedPdfFromPageImages, exportSignedPdf, inspectPdfSecurity } from '../src/lib/pdfExporter';
 import type { PlacedStamp } from '../src/types';
 
 function decodePageContentStream(doc: PDFDocument, pageIndex: number): string {
@@ -240,5 +240,42 @@ describe('inspectPdfSecurity', () => {
       hasDigitalSignatures: false,
     });
     await expect(exportSignedPdf(encBytes, [])).rejects.toThrow(/encrypted/i);
+  });
+});
+
+// Minimal valid 1x1 white JPEG (base64)
+const TINY_JPEG_BYTES = new Uint8Array(
+  Buffer.from(
+    '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+    'base64'
+  )
+);
+
+describe('buildFlattenedPdfFromPageImages', () => {
+  it('creates a clean multi-page PDF with exact dimensions and stripped Info metadata', async () => {
+    const flattenedBytes = await buildFlattenedPdfFromPageImages([
+      { width: 612, height: 792, jpegBytes: TINY_JPEG_BYTES },
+      { width: 595, height: 842, jpegBytes: TINY_JPEG_BYTES },
+    ]);
+
+    expect(flattenedBytes.byteLength).toBeGreaterThan(0);
+
+    const reloaded = await PDFDocument.load(flattenedBytes, { updateMetadata: false });
+    expect(reloaded.getPageCount()).toBe(2);
+    expect(reloaded.getPage(0).getSize()).toEqual({ width: 612, height: 792 });
+    expect(reloaded.getPage(1).getSize()).toEqual({ width: 595, height: 842 });
+
+    expect(reloaded.getProducer()).toBeUndefined();
+    expect(reloaded.getCreator()).toBeUndefined();
+    expect(reloaded.getAuthor()).toBeUndefined();
+    expect(reloaded.getTitle()).toBeUndefined();
+    expect(reloaded.getSubject()).toBeUndefined();
+    expect(reloaded.getCreationDate()).toBeUndefined();
+    expect(reloaded.getModificationDate()).toBeUndefined();
+
+    expect(await inspectPdfSecurity(flattenedBytes)).toEqual({
+      isEncrypted: false,
+      hasDigitalSignatures: false,
+    });
   });
 });

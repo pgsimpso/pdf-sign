@@ -13,7 +13,7 @@ import type {
 } from './types';
 import { DEFAULT_SETTINGS, getDesktopApi } from './hooks/useDesktopApi';
 import { loadPdfDocument } from './lib/pdfLoader';
-import { exportSignedPdf, inspectPdfSecurity } from './lib/pdfExporter';
+import { exportFlattenedPdf, exportSignedPdf, inspectPdfSecurity } from './lib/pdfExporter';
 import { getTodayFormatted } from './lib/dateUtils';
 import { clamp } from './lib/mathUtils';
 import { filterRestorableStamps, upsertSessionSummary } from './lib/sessionUtils';
@@ -614,7 +614,11 @@ export function App() {
     try {
       const outName = fileName.replace(/\.pdf$/i, '') + '_signed.pdf';
       const nonEmptyStamps = stamps.filter((s) => s.kind !== 'text' || Boolean(s.text?.trim()));
-      const res = await api.savePdfDialog(outName, await exportSignedPdf(pdfBytes, nonEmptyStamps));
+      const exportedBytes =
+        settings.flattenOnExport && pdfDoc
+          ? await exportFlattenedPdf(pdfDoc, pages, nonEmptyStamps)
+          : await exportSignedPdf(pdfBytes, nonEmptyStamps);
+      const res = await api.savePdfDialog(outName, exportedBytes);
       if (res.saved) {
         const exportedAt = new Date().toISOString();
         setLastExportedAt(exportedAt);

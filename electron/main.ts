@@ -38,6 +38,7 @@ interface AppSettings {
   updateChannel?: UpdateChannel;
   saveSessions?: boolean;
   clearSessionOnExport?: boolean;
+  flattenOnExport?: boolean;
 }
 interface DiskMeta { signatures: SigRecord[]; settings: AppSettings; }
 
@@ -49,6 +50,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   updateChannel: 'stable',
   saveSessions: true,
   clearSessionOnExport: true,
+  flattenOnExport: false,
 };
 const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
   defaultDateFormat: r?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
@@ -58,6 +60,7 @@ const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
   updateChannel: normalizeUpdateChannel(r?.updateChannel, app.getVersion()),
   saveSessions: typeof r?.saveSessions === 'boolean' ? r.saveSessions : true,
   clearSessionOnExport: typeof r?.clearSessionOnExport === 'boolean' ? r.clearSessionOnExport : true,
+  flattenOnExport: typeof r?.flattenOnExport === 'boolean' ? r.flattenOnExport : false,
 });
 
 const distIndexPath = path.join(__dirname, '..', 'dist', 'index.html');

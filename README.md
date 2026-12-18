@@ -58,4 +58,7 @@ Yellowtab uses `electron-builder` and `electron-updater` to distribute native in
      npm version patch    # or minor / major (e.g. 1.2.3)
      git push origin master --follow-tags
      ```
-  3. *(Optional)* To point the app at a custom static HTTP server (S3, Cloudflare R2, etc.) instead of GitHub Releases, set `YELLOWTAB_UPDATE_URL=https://your-host/updates/` at runtime or change `publish` in `electron-builder.yml` to `provider: generic`.
+  3. *(Optional)* To enable code signing and notarization in CI, configure the relevant GitHub Actions repository secrets:
+     - **Windows**: `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`, and `WIN_PUBLISHER_NAME` (full Distinguished Name for `electron-updater` Authenticode verification).
+     - **macOS**: `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` (enables Developer ID signing and notarization with `build/entitlements.mac.plist`).
+  4. *(Optional)* To point the app at a custom static HTTP server (S3, Cloudflare R2, etc.) instead of GitHub Releases, set `YELLOWTAB_UPDATE_URL=https://your-host/updates/` in development or change `publish` in `electron-builder.yml` to `provider: generic`.

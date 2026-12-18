@@ -24,6 +24,7 @@ export interface AppSettings {
   updateChannel: UpdateChannel;
   saveSessions: boolean;
   clearSessionOnExport: boolean;
+  flattenOnExport: boolean;
 }
 
 export type UpdatePhase =

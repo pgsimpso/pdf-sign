@@ -142,6 +142,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
+            <label className="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div className="text-[13px] font-medium text-slate-900">Flatten exported PDF</div>
+                <div className="text-xs text-slate-500">Bake signatures into page images and strip hidden PDF metadata.</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.flattenOnExport}
+                onChange={(e) => setDraft((p) => ({ ...p, flattenOnExport: e.target.checked }))}
+                className="w-4 h-4 accent-sign-navy rounded shrink-0"
+              />
+            </label>
+
             {sessionCount > 0 && (
               <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-100/80 px-3.5 py-2.5">
                 <div className="text-xs text-slate-600">
