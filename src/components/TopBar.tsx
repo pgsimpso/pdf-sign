@@ -304,14 +304,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <button type="button" onClick={() => onOpenSignatureStudio('signature')} title="Manage signature and initials" className="inline-flex items-center gap-2 px-2 py-1 rounded-md hover:bg-white/[0.08] transition whitespace-nowrap shrink-0">
+        <button type="button" onClick={() => onOpenSignatureStudio('signature')} title="Manage signature" className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-white/[0.08] transition whitespace-nowrap shrink-0">
           {activeSignature ? (
-            <>
-              <div className="h-6 w-14 rounded bg-white/95 px-1 flex items-center justify-center overflow-hidden shrink-0">
-                <img src={activeSignature.dataUrl} alt={activeSignature.name} className="max-h-full max-w-full object-contain" />
-              </div>
-              <span className="text-xs font-medium text-slate-300 hidden xl:inline">Signature</span>
-            </>
+            <div className="h-6 w-14 rounded bg-white/95 px-1 flex items-center justify-center overflow-hidden shrink-0">
+              <img src={activeSignature.dataUrl} alt={activeSignature.name} className="max-h-full max-w-full object-contain" />
+            </div>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 py-0.5">
               <PenTool className="w-3.5 h-3.5 shrink-0" />
