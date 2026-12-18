@@ -2,13 +2,16 @@ name: Build & Release Installers
 
 on:
   push:
+    branches:
+      # Every update to master automatically publishes a new Beta prerelease
+      - master
     tags:
-      # Matches both stable (v1.2.0) and beta (v1.2.0-beta.1) tags
+      # Matches both stable (v1.2.0) and manual beta (v1.2.0-beta.1) tags
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish artifacts to a GitHub Release (requires tag or creates release)'
+        description: 'Publish artifacts to a GitHub Release'
         required: false
         default: false
         type: boolean
@@ -22,6 +25,10 @@ on:
           - stable
           - beta
 
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+
 permissions:
   contents: write
 
@@ -30,13 +37,19 @@ jobs:
     name: Typecheck & Tests
     runs-on: ubuntu-latest
     outputs:
+      should_run: ${{ steps.track.outputs.should_run }}
+      should_publish: ${{ steps.track.outputs.should_publish }}
       version: ${{ steps.track.outputs.version }}
+      tag: ${{ steps.track.outputs.tag }}
       track: ${{ steps.track.outputs.track }}
       channel: ${{ steps.track.outputs.channel }}
       release_type: ${{ steps.track.outputs.release_type }}
       is_prerelease: ${{ steps.track.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          fetch-tags: true
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -44,19 +57,47 @@ jobs:
       - name: Resolve release track
         id: track
         run: |
-          TAG_ARG=""
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG_ARG="--tag=${{ github.ref_name }}"
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "branch" ]]; then
+            RELEASE_TAGS=$(git tag --points-at HEAD --list 'v*.*.*')
+            if [[ -n "$RELEASE_TAGS" ]]; then
+              echo "HEAD already has release tag(s): $RELEASE_TAGS — skipping duplicate auto-beta build."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            node scripts/resolve-release-track.mjs --auto-beta --run-number="${{ github.run_number }}" --track=beta
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            node scripts/resolve-release-track.mjs --tag="${{ github.ref_name }}" --track=auto
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            SHOULD_PUBLISH="false"
+            if [[ "${{ inputs.publish_release }}" == "true" ]]; then
+              SHOULD_PUBLISH="true"
+            fi
+            echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+            REQUESTED_TRACK="${{ inputs.release_track || 'auto' }}"
+            if [[ "$REQUESTED_TRACK" == "beta" && "$SHOULD_PUBLISH" == "true" ]]; then
+              node scripts/resolve-release-track.mjs --auto-beta --run-number="${{ github.run_number }}" --track=beta
+            else
+              node scripts/resolve-release-track.mjs --track="$REQUESTED_TRACK"
+            fi
           fi
-          node scripts/resolve-release-track.mjs $TAG_ARG --track=${{ inputs.release_track || 'auto' }}
         shell: bash
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+      - if: steps.track.outputs.should_run == 'true'
+        run: npm ci
+      - if: steps.track.outputs.should_run == 'true'
+        run: npm run typecheck
+      - if: steps.track.outputs.should_run == 'true'
+        run: npm test
 
   build:
     name: Package (${{ matrix.label }} · ${{ needs.verify.outputs.track }})
     needs: verify
+    if: needs.verify.outputs.should_run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -80,22 +121,21 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      - name: Set build version
+        run: npm version "${{ needs.verify.outputs.version }}" --no-git-tag-version --allow-same-version
+        shell: bash
+
       - run: npm run build
 
       - name: Build installers and update metadata
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EP_PRE_RELEASE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
-          PUBLISH_MODE="never"
-          if [[ "${{ github.ref_type }}" == "tag" || "${{ inputs.publish_release }}" == "true" ]]; then
-            PUBLISH_MODE="always"
-          fi
-
           if [[ "${{ needs.verify.outputs.track }}" == "beta" ]]; then
-            npx electron-builder ${{ matrix.platform_flag }} -c.publish.channel=beta -c.publish.releaseType=prerelease --publish "$PUBLISH_MODE"
+            npx electron-builder ${{ matrix.platform_flag }} -c.publish.channel=beta -c.publish.releaseType=prerelease --publish never
           else
-            npx electron-builder ${{ matrix.platform_flag }} --publish "$PUBLISH_MODE"
+            npx electron-builder ${{ matrix.platform_flag }} --publish never
           fi
         shell: bash
 
@@ -113,3 +153,62 @@ jobs:
             release/latest*.yml
             release/beta*.yml
           if-no-files-found: error
+
+  publish:
+    name: Publish (${{ needs.verify.outputs.track }} · ${{ needs.verify.outputs.tag }})
+    needs: [verify, build]
+    if: needs.verify.outputs.should_run == 'true' && needs.verify.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download built installers and update metadata
+        uses: actions/download-artifact@v4
+        with:
+          pattern: yellowtab-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          ASSETS=(release-assets/*)
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "No release assets found to publish." >&2
+            exit 1
+          fi
+
+          TAG="${{ needs.verify.outputs.tag }}"
+          IS_PRERELEASE="${{ needs.verify.outputs.is_prerelease }}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            EXTRA_FLAGS=()
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --target "${{ github.sha }}" \
+              --title "Yellowtab $TAG" \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
+          fi
+        shell: bash
+
+      - name: Prune old beta releases (keep 3 most recent)
+        if: needs.verify.outputs.track == 'beta'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/prune-beta-releases.mjs \
+            --repo="${{ github.repository }}" \
+            --keep=3 \
+            --protect-tag="${{ needs.verify.outputs.tag }}"
+        shell: bash

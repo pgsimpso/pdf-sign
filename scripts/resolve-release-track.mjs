@@ -5,15 +5,72 @@ import { fileURLToPath } from 'node:url';
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
 /**
+ * Computes a monotonically increasing semver prerelease version for an automatic
+ * beta build triggered from `master` (or a manual beta publish without a tag).
+ *
+ * - Stable base `1.2.2` + run 42       -> `1.2.3-beta.42` (strictly > `1.2.2` and < `1.2.3`)
+ * - Beta base   `1.3.0-beta.1` + run 42 -> `1.3.0-beta.1.42` (strictly > `1.3.0-beta.1` and < `1.3.0`)
+ *
+ * @param {string} baseVersion
+ * @param {number | string} runNumber
+ */
+export function computeAutoBetaVersion(baseVersion, runNumber) {
+  const cleanVersion = String(baseVersion || '').trim();
+  const match = SEMVER_RE.exec(cleanVersion);
+  if (!match) {
+    throw new Error(`Invalid package.json version "${cleanVersion}". Expected X.Y.Z or X.Y.Z-beta.N.`);
+  }
+
+  const parsedRun = Number.parseInt(String(runNumber ?? '').trim(), 10);
+  if (!Number.isInteger(parsedRun) || parsedRun < 1) {
+    throw new Error(`Invalid runNumber "${runNumber}". Expected a positive integer for auto-beta versioning.`);
+  }
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const prerelease = match[4] ?? null;
+
+  if (!prerelease) {
+    return `${major}.${minor}.${patch + 1}-beta.${parsedRun}`;
+  }
+
+  const prereleaseId = prerelease.split('.')[0];
+  if (prereleaseId !== 'beta') {
+    throw new Error(
+      `Unsupported prerelease identifier "${prereleaseId}" in version "${cleanVersion}". Use "-beta.N" (e.g. "1.2.0-beta.1") for the beta track.`
+    );
+  }
+
+  return `${major}.${minor}.${patch}-${prerelease}.${parsedRun}`;
+}
+
+/**
  * Resolves and validates the release track (`stable` or `beta`) for a build/release.
  *
  * @param {object} options
  * @param {string} options.version - Package version from package.json (e.g. "1.2.0" or "1.2.0-beta.1").
  * @param {string} [options.tag] - Optional git tag (e.g. "v1.2.0-beta.1"). When set, must match `v${version}`.
  * @param {'auto' | 'stable' | 'beta'} [options.requestedTrack='auto'] - Optional track override from workflow_dispatch.
+ * @param {boolean} [options.autoBeta=false] - When true, computes the next semver `-beta.<runNumber>` build version.
+ * @param {number | string} [options.runNumber] - Monotonically increasing CI run number (required when autoBeta is true).
  */
-export function resolveReleaseTrack({ version, tag = '', requestedTrack = 'auto' }) {
-  const cleanVersion = String(version || '').trim();
+export function resolveReleaseTrack({
+  version,
+  tag = '',
+  requestedTrack = 'auto',
+  autoBeta = false,
+  runNumber,
+}) {
+  const cleanTag = String(tag || '').trim();
+  if (autoBeta && cleanTag) {
+    throw new Error(`Cannot combine autoBeta with an explicit git tag "${cleanTag}".`);
+  }
+
+  const cleanVersion = autoBeta
+    ? computeAutoBetaVersion(version, runNumber)
+    : String(version || '').trim();
+
   const match = SEMVER_RE.exec(cleanVersion);
   if (!match) {
     throw new Error(`Invalid package.json version "${cleanVersion}". Expected X.Y.Z or X.Y.Z-beta.N.`);
@@ -28,7 +85,6 @@ export function resolveReleaseTrack({ version, tag = '', requestedTrack = 'auto'
     );
   }
 
-  const cleanTag = String(tag || '').trim();
   if (cleanTag) {
     const expectedTag = `v${cleanVersion}`;
     if (cleanTag !== expectedTag) {
@@ -49,11 +105,12 @@ export function resolveReleaseTrack({ version, tag = '', requestedTrack = 'auto'
     );
   }
 
-  const isBeta = prereleaseId === 'beta' || normalizedRequested === 'beta';
+  const isBeta = autoBeta || prereleaseId === 'beta' || normalizedRequested === 'beta';
   const track = isBeta ? 'beta' : 'stable';
 
   return {
     version: cleanVersion,
+    tag: `v${cleanVersion}`,
     track,
     channel: isBeta ? 'beta' : 'latest',
     releaseType: isBeta ? 'prerelease' : 'release',
@@ -87,11 +144,14 @@ if (isDirectRun) {
     version: args.version || pkg.version,
     tag: args.tag || '',
     requestedTrack: args.track || 'auto',
+    autoBeta: args['auto-beta'] === 'true',
+    runNumber: args['run-number'],
   });
 
   if (process.env.GITHUB_OUTPUT) {
     const lines = [
       `version=${resolved.version}`,
+      `tag=${resolved.tag}`,
       `track=${resolved.track}`,
       `channel=${resolved.channel}`,
       `release_type=${resolved.releaseType}`,
@@ -101,6 +161,6 @@ if (isDirectRun) {
   }
 
   console.log(
-    `Resolved release track: version=${resolved.version} track=${resolved.track} channel=${resolved.channel} releaseType=${resolved.releaseType}`
+    `Resolved release track: version=${resolved.version} tag=${resolved.tag} track=${resolved.track} channel=${resolved.channel} releaseType=${resolved.releaseType}`
   );
 }
