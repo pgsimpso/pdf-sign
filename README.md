@@ -2,7 +2,7 @@
 
 Yellowtab makes it fast and simple to fill out and sign **any PDF** — contracts, NDAs, leases, forms, and scanned PDFs — with locally saved transparent signatures, initials, dates, and custom text.
 
-![Yellowtab demo — save a transparent signature, drag and drop a PDF, place signature, date, and text, and export](docs/demo.gif)
+![Yellowtab demo — draw and save a signature, drag and drop a PDF, place signature, date, and text, and export](docs/demo.gif)
 
 ## Key Features
 
