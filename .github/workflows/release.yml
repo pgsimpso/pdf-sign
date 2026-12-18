@@ -149,15 +149,20 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          for var in CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD WIN_PUBLISHER_NAME APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!var:-}" ]]; then
+              unset "$var"
+            fi
+          done
           EXTRA_ARGS=()
           if [[ "$BUILD_TRACK" == "beta" ]]; then
             EXTRA_ARGS+=(-c.publish.channel=beta -c.publish.releaseType=prerelease)
           fi
-          if [[ "$PLATFORM_FLAG" == "--win" && -n "$WIN_PUBLISHER_NAME" ]]; then
+          if [[ "$PLATFORM_FLAG" == "--win" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
             EXTRA_ARGS+=(-c.win.publisherName="$WIN_PUBLISHER_NAME")
           fi
           if [[ "$PLATFORM_FLAG" == "--mac" ]]; then
-            if [[ -n "$APPLE_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
               EXTRA_ARGS+=(-c.mac.notarize=true)
             else
               EXTRA_ARGS+=(-c.mac.notarize=false)
