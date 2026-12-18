@@ -4,7 +4,6 @@ import type { AppSettings, AssetKind, PdfPageInfo, PlacedStamp, SignatureAsset, 
 import { DEFAULT_SETTINGS, getDesktopApi } from './hooks/useDesktopApi';
 import { loadPdfDocument } from './lib/pdfLoader';
 import { exportSignedPdf } from './lib/pdfExporter';
-import { generateSampleContractPdf } from './lib/samplePdfGenerator';
 import { getTodayFormatted } from './lib/dateUtils';
 import { clamp } from './lib/mathUtils';
 import { TopBar, type ActivePlacementTool } from './components/TopBar';
@@ -407,7 +406,6 @@ export function App() {
           activeSignature={activeSignature}
           onOpenPdf={() => void handleOpenPdfDialog()}
           onDropPdfFile={(f) => void handleDropPdfFile(f)}
-          onTrySampleContract={async () => openPdfBytes('Sample_Consulting_Agreement.pdf', await generateSampleContractPdf())}
           onOpenSignatureStudio={() => openStudio('signature')}
         />
       )}

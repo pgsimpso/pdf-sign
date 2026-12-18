@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Upload, Trash2, Check, Wand2, RotateCcw, Image as ImageIcon } from 'lucide-react';
+import { X, Upload, Trash2, Check, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import type { AssetKind, InkColorPreset, SignatureAsset } from '../types';
-import { extractSignatureFromDataUrl, readFileAsDataUrl } from '../lib/signatureExtractor';
+import {
+  deriveSignatureLabelFromFileName,
+  extractSignatureFromDataUrl,
+  getImageFileFromClipboardData,
+  isImageFile,
+  readFileAsDataUrl,
+} from '../lib/signatureExtractor';
 
 interface SignatureStudioModalProps {
   signatures: SignatureAsset[];
@@ -32,48 +38,21 @@ const FONT_STYLES: Array<{ id: InitialsFontStyle; label: string; cssFont: string
   { id: 'serif', label: 'Serif', cssFont: 'italic 600 138px Georgia, "Times New Roman", serif' },
   { id: 'clean', label: 'Clean', cssFont: '600 132px "Segoe UI", Helvetica, Arial, sans-serif' },
 ];
+const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color']);
+const PASTE_SHORTCUT =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+    ? '⌘V'
+    : 'Ctrl+V';
 
-function createSampleSignaturePhoto(kind: AssetKind): string {
-  const c = Object.assign(document.createElement('canvas'), { width: kind === 'initials' ? 380 : 760, height: 260 });
-  const ctx = c.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
-  grad.addColorStop(0, '#e9e2d2');
-  grad.addColorStop(0.5, '#f6f2e8');
-  grad.addColorStop(1, '#d5cebe');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, c.width, c.height);
-
-  ctx.strokeStyle = '#1b3d8f';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 5.5;
-  ctx.beginPath();
-  if (kind === 'initials') {
-    ctx.moveTo(78, 195);
-    ctx.bezierCurveTo(105, 65, 148, 52, 152, 148);
-    ctx.bezierCurveTo(154, 175, 108, 152, 165, 118);
-    ctx.moveTo(205, 86);
-    ctx.bezierCurveTo(212, 160, 215, 185, 258, 176);
-    ctx.bezierCurveTo(294, 168, 290, 112, 232, 134);
-    ctx.stroke();
-  } else {
-    ctx.moveTo(95, 195);
-    const curves: Array<[number, number, number, number, number, number]> = [
-      [130, 55, 175, 42, 175, 175],
-      [175, 198, 128, 152, 198, 132],
-      [255, 122, 270, 185, 325, 130],
-      [378, 168, 392, 95, 434, 176],
-      [485, 126, 520, 180, 645, 146],
-    ];
-    curves.forEach((p) => ctx.bezierCurveTo(...p));
-    ctx.stroke();
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(118, 214);
-    ctx.quadraticCurveTo(360, 192, 618, 206);
-    ctx.stroke();
+function isTextInputElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
   }
-  return c.toDataURL('image/jpeg', 0.88);
+  return false;
 }
 
 function renderTypedInitialsPng(
@@ -180,16 +159,40 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
     };
   }, [rawImageUrl, sensitivity, strokeWeight, inkColor]);
 
-  const handleImageFile = async (file: File) => {
-    if (!file.type.startsWith('image/')) return setExtractError('Upload a PNG, JPG, WebP, or BMP image.');
+  const handleImageFile = async (file: File, options?: { fromClipboard?: boolean }) => {
+    if (!isImageFile(file)) return setExtractError('Upload a PNG, JPG, WebP, or BMP image.');
+    setExtractError(null);
     try {
       setRawImageUrl(await readFileAsDataUrl(file));
-      const base = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-      if (base) setSigName(base.slice(0, 32));
+      const derived = deriveSignatureLabelFromFileName(file.name, options?.fromClipboard);
+      if (derived) setSigName(derived);
     } catch {
       setExtractError('Could not read image.');
     }
   };
+
+  const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  pasteHandlerRef.current = (e) => {
+    const inTextInput = isTextInputElement(e.target);
+    const imageFile = getImageFileFromClipboardData(e.clipboardData);
+    const hasPlainText = Boolean(e.clipboardData?.getData('text/plain')?.trim());
+
+    if (inTextInput && (!imageFile || hasPlainText)) return;
+
+    if (imageFile) {
+      e.preventDefault();
+      void handleImageFile(imageFile, { fromClipboard: true });
+    } else if (!inTextInput) {
+      setExtractError('No image found in clipboard.');
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'extract') return;
+    const listener = (e: ClipboardEvent) => pasteHandlerRef.current(e);
+    window.addEventListener('paste', listener);
+    return () => window.removeEventListener('paste', listener);
+  }, [tab]);
 
   const toCanvasPt = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const c = drawCanvasRef.current!;
@@ -348,7 +351,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setTab(id)}
+                  onClick={() => { setTab(id); setExtractError(null); }}
                   className={`pb-1.5 text-sm font-semibold transition relative ${
                     tab === id
                       ? `text-slate-950 after:absolute after:left-0 after:right-0 after:bottom-0 after:h-0.5 ${assetKind === 'initials' ? 'after:bg-violet-500' : 'after:bg-sign-gold'}`
@@ -438,7 +441,12 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                 >
                   <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleImageFile(f); }} />
                   <Upload className="w-7 h-7 mx-auto text-slate-700 stroke-[1.75]" />
-                  <p className="text-sm font-semibold text-slate-900">Drop a signature image.</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Drop image or press{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-xs font-medium text-slate-700 shadow-sm">
+                      {PASTE_SHORTCUT}
+                    </kbd>
+                  </p>
                   <button type="button" onClick={() => fileInputRef.current?.click()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-sign-navy hover:bg-slate-800 text-white text-xs font-semibold transition">
                     <ImageIcon className="w-3.5 h-3.5" />
                     Choose Image
@@ -450,7 +458,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-baseline justify-between">
                         <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Original</h3>
-                        <button type="button" onClick={() => { setRawImageUrl(null); setExtracted(null); }} className="text-xs font-medium text-amber-700 hover:text-amber-900 transition">Replace</button>
+                        <button type="button" onClick={() => { setRawImageUrl(null); setExtracted(null); setExtractError(null); }} className="text-xs font-medium text-amber-700 hover:text-amber-900 transition">Replace</button>
                       </div>
                       <div className="h-44 rounded-lg bg-slate-100 flex items-center justify-center p-4">
                         <img src={rawImageUrl} alt="Original upload" className="max-w-full max-h-full object-contain rounded-sm" />
@@ -554,23 +562,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
         </div>
 
         <div className="flex items-center justify-between px-8 py-4 bg-slate-50/80">
-          <div>
-            {tab === 'extract' && !rawImageUrl ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setRawImageUrl(createSampleSignaturePhoto(assetKind));
-                  setSigName(assetKind === 'initials' ? 'Sample Initials' : 'Sample Signature');
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800 hover:text-amber-950 transition"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                Use Sample
-              </button>
-            ) : (
-              <span className="text-xs text-slate-400">Saved locally</span>
-            )}
-          </div>
+          <span className="text-xs text-slate-400">Saved locally</span>
           <div className="flex items-center gap-3">
             <button type="button" onClick={onClose} className="px-3.5 py-2 text-xs font-medium text-slate-500 hover:text-slate-900 rounded-md transition">Cancel</button>
             <button

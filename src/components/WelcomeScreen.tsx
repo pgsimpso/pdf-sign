@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { FileUp, PenTool, CheckCircle2, ArrowRight, FileText } from 'lucide-react';
+import { FileUp, PenTool, CheckCircle2 } from 'lucide-react';
 import type { SignatureAsset } from '../types';
 
 interface WelcomeScreenProps {
   activeSignature: SignatureAsset | null;
   onOpenPdf: () => void;
   onDropPdfFile: (file: File) => void;
-  onTrySampleContract: () => void;
   onOpenSignatureStudio: () => void;
 }
 
@@ -20,7 +19,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   activeSignature,
   onOpenPdf,
   onDropPdfFile,
-  onTrySampleContract,
   onOpenSignatureStudio,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -54,15 +52,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             <button type="button" onClick={onOpenPdf} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sign-gold hover:bg-sign-goldHover text-slate-950 text-xs font-bold shadow-sm transition">
               Open PDF
             </button>
-          </div>
-
-          <div className="flex items-center gap-4 pt-1">
-            <button type="button" onClick={onTrySampleContract} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-950 transition">
-              <FileText className="w-3.5 h-3.5 text-amber-600" />
-              <span>Try Sample</span>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-            </button>
-            <span className="text-xs text-slate-400">2-page sample agreement to fill and sign</span>
           </div>
         </div>
 

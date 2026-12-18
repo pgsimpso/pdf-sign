@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { extractSignaturePixels } from '../src/lib/signatureExtractor';
+import {
+  deriveSignatureLabelFromFileName,
+  extractSignaturePixels,
+  getImageFileFromClipboardData,
+  isImageFile,
+} from '../src/lib/signatureExtractor';
 
 function drawThickStroke(
   rgba: Uint8ClampedArray,
@@ -132,5 +137,48 @@ describe('extractSignaturePixels', () => {
       }
     }
     expect(bluePixels).toBeGreaterThan(200);
+  });
+});
+
+describe('clipboard image paste helpers', () => {
+  it('extracts an image File from clipboardData.items (e.g. screenshot / Copy Image)', () => {
+    const fakePng = { name: 'image.png', type: 'image/png' } as File;
+    const found = getImageFileFromClipboardData({
+      items: [
+        { kind: 'string', type: 'text/html', getAsFile: () => null },
+        { kind: 'file', type: 'image/png', getAsFile: () => fakePng },
+      ],
+    });
+    expect(found).toBe(fakePng);
+  });
+
+  it('falls back to clipboardData.files when items is empty and supports extension fallback', () => {
+    const copiedFile = { name: 'my_signature.webp', type: '' } as File;
+    const found = getImageFileFromClipboardData({
+      items: [],
+      files: [copiedFile],
+    });
+    expect(found).toBe(copiedFile);
+    expect(isImageFile(copiedFile)).toBe(true);
+  });
+
+  it('returns null when clipboard contains only non-image text or files', () => {
+    const pdfFile = { name: 'contract.pdf', type: 'application/pdf' } as File;
+    const found = getImageFileFromClipboardData({
+      items: [
+        { kind: 'string', type: 'text/plain', getAsFile: () => null },
+        { kind: 'file', type: 'application/pdf', getAsFile: () => pdfFile },
+      ],
+      files: [pdfFile],
+    });
+    expect(found).toBeNull();
+    expect(isImageFile(pdfFile)).toBe(false);
+  });
+
+  it('preserves meaningful filenames while ignoring generic clipboard names like image.png', () => {
+    expect(deriveSignatureLabelFromFileName('image.png', true)).toBeNull();
+    expect(deriveSignatureLabelFromFileName('screenshot 2.png', true)).toBeNull();
+    expect(deriveSignatureLabelFromFileName('john_doe-sig.png', true)).toBe('john doe sig');
+    expect(deriveSignatureLabelFromFileName('image.png', false)).toBe('image');
   });
 });

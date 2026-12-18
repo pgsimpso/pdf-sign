@@ -207,6 +207,47 @@ export async function extractSignatureFromDataUrl(imageDataUrl: string, options:
   return { dataUrl: out.toDataURL('image/png'), width: out.width, height: out.height, inkCoverage: ext.inkCoverage, detectedDarkBackground: ext.detectedDarkBackground };
 }
 
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|svg)$/i;
+const GENERIC_CLIPBOARD_NAME_RE = /^(image|blob|clipboard|pasted|screenshot)(\s*\d+)?$/i;
+
+export interface ClipboardDataLike {
+  items?: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }> | null;
+  files?: ArrayLike<File> | null;
+}
+
+export function isImageFile(file: Pick<File, 'type' | 'name'>): boolean {
+  return file.type.startsWith('image/') || (!file.type && IMAGE_FILE_EXT_RE.test(file.name));
+}
+
+export function getImageFileFromClipboardData(data: ClipboardDataLike | null | undefined): File | null {
+  if (!data) return null;
+  if (data.items) {
+    for (let i = 0; i < data.items.length; i++) {
+      const item = data.items[i];
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file && (item.type.startsWith('image/') || isImageFile(file))) {
+          return file;
+        }
+      }
+    }
+  }
+  if (data.files) {
+    for (let i = 0; i < data.files.length; i++) {
+      const file = data.files[i];
+      if (isImageFile(file)) return file;
+    }
+  }
+  return null;
+}
+
+export function deriveSignatureLabelFromFileName(fileName: string, fromClipboard = false): string | null {
+  const base = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  if (!base) return null;
+  if (fromClipboard && GENERIC_CLIPBOARD_NAME_RE.test(base)) return null;
+  return base.slice(0, 32);
+}
+
 export const readFileAsDataUrl = (file: File) =>
   new Promise<string>((res, rej) => {
     const r = Object.assign(new FileReader(), { onload: () => res(String(r.result)), onerror: () => rej(new Error('Failed to read image file.')) });
