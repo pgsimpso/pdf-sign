@@ -11,7 +11,6 @@ import {
 } from './releaseTrack';
 import {
   buildSafeGitHubReleaseUrl,
-  hasConfiguredWindowsPublisher,
   isAllowedExternalReleaseUrl,
   validateCustomUpdateUrl,
 } from './security';
@@ -84,26 +83,13 @@ function normalizeReleaseNotes(notes: UpdateInfo['releaseNotes']): string | unde
   return undefined;
 }
 
-function hasVerifiedWindowsPublisher(): boolean {
-  try {
-    const appUpdatePath = path.join(process.resourcesPath || '', 'app-update.yml');
-    const content = fs.readFileSync(appUpdatePath, 'utf-8');
-    return hasConfiguredWindowsPublisher(content);
-  } catch {
-    return false;
-  }
-}
-
 function isDevUpdaterEnabled(): boolean {
   return !app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER === '1';
 }
 
 function supportsInPlaceAutoDownload(): boolean {
-  const devEnabled = isDevUpdaterEnabled();
-  if (!app.isPackaged && !devEnabled) return false;
-  if (process.platform === 'win32') {
-    return !process.env.PORTABLE_EXECUTABLE_DIR && (hasVerifiedWindowsPublisher() || devEnabled);
-  }
+  if (!app.isPackaged && !isDevUpdaterEnabled()) return false;
+  if (process.platform === 'win32') return !process.env.PORTABLE_EXECUTABLE_DIR;
   if (process.platform === 'linux') return Boolean(process.env.APPIMAGE);
   if (process.platform === 'darwin') return true;
   return false;
