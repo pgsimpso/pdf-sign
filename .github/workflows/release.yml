@@ -47,9 +47,6 @@ jobs:
       is_prerelease: ${{ steps.track.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          fetch-tags: true
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -58,7 +55,7 @@ jobs:
         id: track
         run: |
           if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "branch" ]]; then
-            RELEASE_TAGS=$(git tag --points-at HEAD --list 'v*.*.*')
+            RELEASE_TAGS=$(git ls-remote --tags origin 'v*.*.*' | awk -v sha="${{ github.sha }}" '$1 == sha { sub(/^refs\/tags\//, "", $2); sub(/\^\{\}$/, "", $2); print $2 }')
             if [[ -n "$RELEASE_TAGS" ]]; then
               echo "HEAD already has release tag(s): $RELEASE_TAGS — skipping duplicate auto-beta build."
               echo "should_run=false" >> "$GITHUB_OUTPUT"
