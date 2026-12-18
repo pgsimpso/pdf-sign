@@ -110,9 +110,10 @@ jobs:
           - label: Windows
             os: windows-latest
             platform_flag: --win
-          - label: macOS
-            os: macos-latest
-            platform_flag: --mac
+          # Temporarily disabled: GitHub-hosted macOS runners frequently time out in queue
+          # - label: macOS
+          #   os: macos-latest
+          #   platform_flag: --mac
           - label: Linux
             os: ubuntu-latest
             platform_flag: --linux
