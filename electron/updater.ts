@@ -328,7 +328,7 @@ export class AppUpdaterController {
 
   installUpdate(): void {
     if (this.state.phase === 'downloaded') {
-      autoUpdater.quitAndInstall(false, true);
+      autoUpdater.quitAndInstall(true, true);
     }
   }
 

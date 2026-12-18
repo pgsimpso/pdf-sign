@@ -180,7 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-slate-800">
-                      Yellowtab v{updateState?.currentVersion ?? '1.2.0'}
+                      Yellowtab v{updateState?.currentVersion ?? '1.2.1'}
                     </span>
                     <span
                       className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${
@@ -215,7 +215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0 transition"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Restart Now</span>
+                    <span>Restart &amp; Update</span>
                   </button>
                 ) : (
                   <button

@@ -100,7 +100,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-semibold transition"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Restart Now</span>
+            <span>Restart &amp; Update</span>
           </button>
         )}
 
