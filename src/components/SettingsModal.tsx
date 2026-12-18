@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Check, RefreshCw, Download, ExternalLink, Loader2 } from 'lucide-react';
-import type { AppSettings, DateFormatOption, UpdateState } from '../types';
+import type { AppSettings, DateFormatOption, UpdateChannel, UpdateState } from '../types';
 import { getTodayFormatted } from '../lib/dateUtils';
 
 interface SettingsModalProps {
@@ -8,33 +8,47 @@ interface SettingsModalProps {
   isDesktop: boolean;
   updateState: UpdateState | null;
   onSave: (next: AppSettings) => void;
-  onCheckUpdates: () => void;
+  onCheckUpdates: (channel?: UpdateChannel) => void;
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
   onClose: () => void;
 }
 
 const DATE_FORMATS: DateFormatOption[] = ['MM/DD/YYYY', 'YYYY-MM-DD', 'MMM D, YYYY', 'DD/MM/YYYY'];
+const UPDATE_CHANNELS: Array<{ id: UpdateChannel; label: string; tag: string; description: string }> = [
+  { id: 'stable', label: 'Stable', tag: 'Default', description: 'Tested official releases' },
+  { id: 'beta', label: 'Beta', tag: 'Opt-in', description: 'Early preview builds' },
+];
 
 function formatUpdateStatus(state: UpdateState | null): string {
   if (!state) return 'Desktop auto-updates are active in installed builds.';
+  const trackLabel = state.channel === 'beta' ? 'Beta' : 'Stable';
   switch (state.phase) {
     case 'checking':
-      return 'Checking GitHub Releases for a newer version…';
+      return `Checking GitHub Releases (${trackLabel.toLowerCase()} track)…`;
     case 'available':
+      if (state.isDowngrade) {
+        return `Stable v${state.latestVersion ?? ''} is available to switch back to.`;
+      }
+      if (state.latestIsPrerelease) {
+        return `Beta v${state.latestVersion ?? ''} is available to download.`;
+      }
       return `Version v${state.latestVersion ?? ''} is available to download.`;
     case 'not-available':
-      return `You are up to date (v${state.currentVersion}).`;
+      return `You are up to date on ${trackLabel} (v${state.currentVersion}).`;
     case 'downloading':
       return `Downloading v${state.latestVersion ?? ''} (${state.percent ?? 0}%)…`;
     case 'downloaded':
+      if (state.isDowngrade) {
+        return `Stable v${state.latestVersion ?? ''} is downloaded and ready to install.`;
+      }
       return `Version v${state.latestVersion ?? ''} is downloaded and ready to install.`;
     case 'unsupported':
       return state.error || 'Auto-updates run in packaged installer builds.';
     case 'error':
       return state.error || 'Could not reach update server.';
     default:
-      return `Installed version v${state.currentVersion}.`;
+      return `Installed v${state.currentVersion} (${trackLabel} track).`;
   }
 }
 
@@ -51,6 +65,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const phase = updateState?.phase ?? 'idle';
   const canAutoDownload = updateState?.canAutoDownload ?? true;
+  const pendingTrackSwitch =
+    updateState != null && draft.updateChannel !== updateState.channel && phase !== 'downloading';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-6">
@@ -94,6 +110,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <section className="space-y-4">
             <h3 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Updates</h3>
+
+            <fieldset className="space-y-2">
+              <div className="text-[13px] font-medium text-slate-900">Release track</div>
+              <div className="grid grid-cols-2 gap-2">
+                {UPDATE_CHANNELS.map(({ id, label, tag, description }) => {
+                  const active = draft.updateChannel === id;
+                  return (
+                    <label
+                      key={id}
+                      className={`flex items-center justify-between px-3.5 py-2.5 rounded-lg cursor-pointer transition ${
+                        active ? 'bg-sign-navy text-white' : 'bg-slate-100/75 hover:bg-slate-100 text-slate-800'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="updateChannel"
+                        value={id}
+                        checked={active}
+                        onChange={() => setDraft((p) => ({ ...p, updateChannel: id }))}
+                        className="sr-only"
+                      />
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold">{label}</span>
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                              active
+                                ? id === 'beta'
+                                  ? 'bg-amber-400/20 text-amber-300'
+                                  : 'bg-white/15 text-slate-200'
+                                : 'bg-slate-200/80 text-slate-600'
+                            }`}
+                          >
+                            {tag}
+                          </span>
+                        </div>
+                        <div className={`text-xs mt-0.5 ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                          {description}
+                        </div>
+                      </div>
+                      {active && <Check className="w-4 h-4 text-amber-400 shrink-0" />}
+                    </label>
+                  );
+                })}
+              </div>
+              {draft.updateChannel === 'beta' && (
+                <p className="text-xs text-amber-700 bg-amber-50 rounded-md px-3 py-2">
+                  Opt-in preview builds may include experimental changes. You can switch back to Stable anytime.
+                </p>
+              )}
+            </fieldset>
+
             <label className="flex items-center justify-between gap-4 cursor-pointer">
               <div>
                 <div className="text-[13px] font-medium text-slate-900">Check on launch</div>
@@ -110,15 +178,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {isDesktop && (
               <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-100/80 px-3.5 py-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-800">
-                    Yellowtab v{updateState?.currentVersion ?? '1.1.0'}
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Yellowtab v{updateState?.currentVersion ?? '1.1.0'}
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                        (updateState?.currentIsPrerelease || draft.updateChannel === 'beta')
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-200/90 text-slate-600'
+                      }`}
+                    >
+                      {updateState?.currentIsPrerelease ? 'Beta' : draft.updateChannel === 'beta' ? 'Beta Track' : 'Stable'}
+                    </span>
                   </div>
-                  <div className={`text-xs mt-0.5 break-words ${phase === 'error' ? 'text-rose-600' : 'text-slate-500'}`}>
-                    {formatUpdateStatus(updateState)}
+                  <div className={`text-xs mt-0.5 break-words ${!pendingTrackSwitch && phase === 'error' ? 'text-rose-600' : 'text-slate-500'}`}>
+                    {pendingTrackSwitch
+                      ? `Track changed to ${draft.updateChannel === 'beta' ? 'Beta' : 'Stable'}. Click Check Now or Save to apply.`
+                      : formatUpdateStatus(updateState)}
                   </div>
                 </div>
 
-                {phase === 'available' ? (
+                {!pendingTrackSwitch && phase === 'available' ? (
                   <button
                     type="button"
                     onClick={onDownloadUpdate}
@@ -127,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {canAutoDownload ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
                     <span>{canAutoDownload ? 'Download' : 'Open Release'}</span>
                   </button>
-                ) : phase === 'downloaded' ? (
+                ) : !pendingTrackSwitch && phase === 'downloaded' ? (
                   <button
                     type="button"
                     onClick={onInstallUpdate}
@@ -140,7 +221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     disabled={phase === 'checking' || phase === 'downloading'}
-                    onClick={onCheckUpdates}
+                    onClick={() => onCheckUpdates(draft.updateChannel)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-medium disabled:opacity-50 shrink-0 transition"
                   >
                     {phase === 'checking' || phase === 'downloading' ? (

@@ -12,6 +12,7 @@ interface TopBarProps {
   fileName: string | null;
   hasDocument: boolean;
   isDesktop: boolean;
+  isBetaBuild?: boolean;
   totalStamps: number;
   activeSignature: SignatureAsset | null;
   activeInitials: SignatureAsset | null;
@@ -45,7 +46,7 @@ const MENU_ITEM_CLS =
   'w-full px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-2.5 text-left transition';
 
 export const TopBar: React.FC<TopBarProps> = ({
-  fileName, hasDocument, isDesktop, totalStamps, activeSignature, activeInitials, tool, zoom,
+  fileName, hasDocument, isDesktop, isBetaBuild, totalStamps, activeSignature, activeInitials, tool, zoom,
   canUndo, isSaving, onOpenPdf, onSavePdf, onOpenSignatureStudio, onOpenSettings,
   onCheckUpdates, onToggleFullscreen, onQuitApp, onSelectTool, onZoomChange, onUndo,
 }) => {
@@ -176,6 +177,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             <PenTool className="w-3.5 h-3.5 stroke-[2.5]" />
           </div>
           <span className="font-semibold text-sm tracking-tight whitespace-nowrap hidden md:inline">Yellowtab</span>
+          {isBetaBuild && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap">
+              Beta
+            </span>
+          )}
         </div>
 
         <button type="button" onClick={onOpenPdf} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-slate-100 transition shrink-0 whitespace-nowrap">

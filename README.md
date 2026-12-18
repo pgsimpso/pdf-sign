@@ -42,13 +42,20 @@ npm run package:linux   # Linux AppImage + DEB + latest-linux.yml (run on Linux)
 
 Yellowtab uses `electron-builder` and `electron-updater` to distribute native installers for **Windows** (NSIS wizard `.exe` + Portable `.exe`), **macOS** (`.dmg` + `.zip`), and **Linux** (`.AppImage` + `.deb`), with automatic update checks backed by **GitHub Releases**.
 
-- **Default Behavior**: Every launch silently checks GitHub Releases for a newer version. When an update is available, Yellowtab displays a top banner with a **Download** button, shows download progress, and prompts **Restart Now** (or installs automatically on next quit).
+- **Release Tracks (Stable & Beta)**:
+  - **Stable (default)**: Every launch silently checks GitHub Releases for the latest official stable release. Beta pre-releases are ignored unless opted in.
+  - **Beta (opt-in)**: Open **Settings → Updates** and choose **Beta** under **Release track** to receive early preview builds (`vX.Y.Z-beta.N`) as well as newer stable releases. You can switch back to **Stable** at any time (if you are currently on a beta build, Yellowtab will offer switching back to the latest stable release).
 - **Opt Out / Manual Check**: Open **Settings → Updates** to toggle **Check on launch** off or click **Check Now** anytime.
-- **Configuring Your Hosting Repo**:
+- **Publishing Releases**:
   1. Set your GitHub `owner` and `repo` in `electron-builder.yml` (under `publish:`) and update `repository` / `homepage` in `package.json`.
-  2. Push a version tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds Windows, macOS, and Linux installers and publishes them (along with `latest*.yml` and `.blockmap` delta files) to GitHub Releases:
+  2. Push a version tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds Windows, macOS, and Linux installers and publishes them (along with `latest*.yml` or `beta*.yml` and `.blockmap` delta files) to GitHub Releases:
      ```bash
-     npm version patch
+     # Stable release (published as a full GitHub Release on the stable track)
+     npm version patch    # or minor / major (e.g. 1.2.0)
+     git push origin master --follow-tags
+
+     # Beta release (published as a GitHub Pre-release on the opt-in beta track)
+     npm version prerelease --preid=beta   # e.g. 1.2.0-beta.0 -> 1.2.0-beta.1
      git push origin master --follow-tags
      ```
   3. *(Optional)* To point the app at a custom static HTTP server (S3, Cloudflare R2, etc.) instead of GitHub Releases, set `YELLOWTAB_UPDATE_URL=https://your-host/updates/` at runtime or change `publish` in `electron-builder.yml` to `provider: generic`.

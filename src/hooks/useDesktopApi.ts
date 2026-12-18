@@ -5,6 +5,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   activeSignatureId: null,
   activeInitialsId: null,
   autoCheckUpdates: true,
+  updateChannel: 'stable',
 };
 
 const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
@@ -12,6 +13,7 @@ const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
   activeSignatureId: typeof raw?.activeSignatureId === 'string' ? raw.activeSignatureId : null,
   activeInitialsId: typeof raw?.activeInitialsId === 'string' ? raw.activeInitialsId : null,
   autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : true,
+  updateChannel: raw?.updateChannel === 'beta' ? 'beta' : 'stable',
 });
 
 const STORAGE_KEY = 'yellowtab_desktop_fallback_store_v1';

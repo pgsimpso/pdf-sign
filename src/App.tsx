@@ -338,6 +338,7 @@ export function App() {
         fileName={fileName}
         hasDocument={Boolean(pdfDoc)}
         isDesktop={api.isElectron}
+        isBetaBuild={Boolean(updateState?.currentIsPrerelease)}
         totalStamps={stamps.length}
         activeSignature={activeSignature}
         activeInitials={activeInitials}
@@ -355,7 +356,8 @@ export function App() {
             if (!st) return;
             setUpdateState(st);
             if (st.phase === 'not-available') {
-              pushToast({ tone: 'info', title: 'You are up to date', description: `Yellowtab v${st.currentVersion} is the latest version.` });
+              const trackName = st.channel === 'beta' ? 'beta' : 'stable';
+              pushToast({ tone: 'info', title: 'You are up to date', description: `Yellowtab v${st.currentVersion} is the latest ${trackName} version.` });
             } else if (st.phase === 'unsupported') {
               pushToast({ tone: 'info', title: 'Updates unavailable', description: st.error || 'Auto-updates run in packaged builds.' });
             } else if (st.phase === 'error') {
@@ -464,13 +466,30 @@ export function App() {
           isDesktop={api.isElectron}
           updateState={updateState}
           onSave={async (next) => {
+            const trackChanged = next.updateChannel !== settings.updateChannel;
             setSettings(next);
             await api.saveSettings(next);
-            pushToast({ tone: 'success', title: 'Preferences saved', description: 'Your preferences have been updated.' });
+            pushToast({
+              tone: 'success',
+              title: 'Preferences saved',
+              description: trackChanged
+                ? `Switched to the ${next.updateChannel === 'beta' ? 'Beta' : 'Stable'} release track.`
+                : 'Your preferences have been updated.',
+            });
+            if (trackChanged && api.isElectron) {
+              setDismissedUpdateVersion(null);
+              void api.checkForUpdates?.(true);
+            }
           }}
-          onCheckUpdates={() => {
+          onCheckUpdates={async (channel) => {
             setDismissedUpdateVersion(null);
-            void api.checkForUpdates?.().then((st) => { if (st) setUpdateState(st); });
+            if (channel && channel !== settings.updateChannel) {
+              const next = { ...settings, updateChannel: channel };
+              setSettings(next);
+              await api.saveSettings(next);
+            }
+            const st = await api.checkForUpdates?.(false);
+            if (st) setUpdateState(st);
           }}
           onDownloadUpdate={() => { void api.downloadUpdate?.(); }}
           onInstallUpdate={() => { void api.installUpdate?.(); }}

@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('store:save-signatures', { signatures, activeSignatureId, activeInitialsId }),
   saveSettings: (settings: unknown) => ipcRenderer.invoke('store:save-settings', settings),
   getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
-  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  checkForUpdates: (silent?: boolean) => ipcRenderer.invoke('updater:check', Boolean(silent)),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.invoke('updater:install'),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),

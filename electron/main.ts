@@ -2,7 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { AppUpdaterController } from './updater';
+import { AppUpdaterController, type UpdateChannel } from './updater';
+import { normalizeUpdateChannel } from './releaseTrack';
 
 interface SigBase {
   id: string; name: string; width: number; height: number; createdAt: string;
@@ -16,6 +17,7 @@ interface AppSettings {
   activeSignatureId: string | null;
   activeInitialsId?: string | null;
   autoCheckUpdates?: boolean;
+  updateChannel?: UpdateChannel;
 }
 interface DiskMeta { signatures: SigRecord[]; settings: AppSettings; }
 
@@ -24,12 +26,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   activeSignatureId: null,
   activeInitialsId: null,
   autoCheckUpdates: true,
+  updateChannel: 'stable',
 };
 const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
   defaultDateFormat: r?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
   activeSignatureId: typeof r?.activeSignatureId === 'string' ? r.activeSignatureId : null,
   activeInitialsId: typeof r?.activeInitialsId === 'string' ? r.activeInitialsId : null,
   autoCheckUpdates: typeof r?.autoCheckUpdates === 'boolean' ? r.autoCheckUpdates : true,
+  updateChannel: normalizeUpdateChannel(r?.updateChannel, app.getVersion()),
 });
 
 let mainWindow: BrowserWindow | null = null;
@@ -44,7 +48,7 @@ async function readMeta(): Promise<DiskMeta> {
     const p = JSON.parse(await fs.readFile(metaPath(), 'utf-8')) as Partial<DiskMeta>;
     return { signatures: Array.isArray(p.signatures) ? p.signatures : [], settings: sanitize(p.settings) };
   } catch {
-    return { signatures: [], settings: { ...DEFAULT_SETTINGS } };
+    return { signatures: [], settings: sanitize() };
   }
 }
 
@@ -139,9 +143,12 @@ function registerIpc() {
     const meta = await readMeta();
     meta.settings = sanitize(settings);
     await writeMeta(meta);
+    if (meta.settings.updateChannel) {
+      updater?.setChannel(meta.settings.updateChannel);
+    }
   });
   ipcMain.handle('updater:get-state', () => updater?.getState() ?? null);
-  ipcMain.handle('updater:check', () => updater?.checkForUpdates(false) ?? null);
+  ipcMain.handle('updater:check', (_e, silent?: boolean) => updater?.checkForUpdates(Boolean(silent)) ?? null);
   ipcMain.handle('updater:download', () => updater?.downloadUpdate() ?? { ok: false, error: 'Updater not ready.' });
   ipcMain.handle('updater:install', () => { updater?.installUpdate(); });
   ipcMain.handle('shell:open-external', (_e, url: string) => updater?.openExternalUrl(url));
@@ -159,7 +166,8 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
-  updater = new AppUpdaterController(() => mainWindow);
+  const meta = await readMeta();
+  updater = new AppUpdaterController(() => mainWindow, meta.settings.updateChannel);
   const isMac = process.platform === 'darwin';
   if (isMac) {
     const checkUpdateItem: Electron.MenuItemConstructorOptions = {
@@ -178,7 +186,6 @@ app.whenReady().then(async () => {
   registerIpc();
   createWindow();
 
-  const meta = await readMeta();
   if (meta.settings.autoCheckUpdates !== false) {
     setTimeout(() => { void updater?.checkForUpdates(true); }, 3500);
   }

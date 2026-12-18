@@ -18,7 +18,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   onDismiss,
 }) => {
   if (!updateState) return null;
-  const { phase, latestVersion, percent, canAutoDownload } = updateState;
+  const { phase, latestVersion, latestIsPrerelease, isDowngrade, percent, canAutoDownload } = updateState;
   const versionKey = latestVersion || 'latest';
 
   if (phase !== 'available' && phase !== 'downloading' && phase !== 'downloaded') {
@@ -37,9 +37,24 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           <span className="w-2 h-2 rounded-full bg-sign-gold shrink-0" />
         )}
 
+        {latestIsPrerelease && (
+          <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
+            Beta
+          </span>
+        )}
+
         {phase === 'available' && (
           <span className="truncate text-slate-100">
-            Update <strong className="text-white font-semibold">v{versionKey}</strong> is available.
+            {isDowngrade ? (
+              <>
+                Stable <strong className="text-white font-semibold">v{versionKey}</strong> is available (switch from beta).
+              </>
+            ) : (
+              <>
+                {latestIsPrerelease ? 'Beta update' : 'Update'}{' '}
+                <strong className="text-white font-semibold">v{versionKey}</strong> is available.
+              </>
+            )}
           </span>
         )}
 
@@ -60,7 +75,8 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
         {phase === 'downloaded' && (
           <span className="truncate text-slate-100">
-            Update <strong className="text-white font-semibold">v{versionKey}</strong> is ready to install (also installs on quit).
+            {isDowngrade ? 'Stable' : latestIsPrerelease ? 'Beta update' : 'Update'}{' '}
+            <strong className="text-white font-semibold">v{versionKey}</strong> is ready to install (also installs on quit).
           </span>
         )}
       </div>

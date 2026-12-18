@@ -2,6 +2,7 @@ export interface NormalizedRect { x: number; y: number; width: number; height: n
 export type InkColorPreset = 'original' | 'black' | 'blue' | 'navy';
 export type AssetKind = 'signature' | 'initials';
 export type DateFormatOption = 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY' | 'DD/MM/YYYY';
+export type UpdateChannel = 'stable' | 'beta';
 
 export interface SignatureAsset {
   id: string; name: string; dataUrl: string; width: number; height: number;
@@ -20,6 +21,7 @@ export interface AppSettings {
   activeSignatureId: string | null;
   activeInitialsId?: string | null;
   autoCheckUpdates: boolean;
+  updateChannel: UpdateChannel;
 }
 
 export type UpdatePhase =
@@ -34,8 +36,12 @@ export type UpdatePhase =
 
 export interface UpdateState {
   phase: UpdatePhase;
+  channel: UpdateChannel;
   currentVersion: string;
+  currentIsPrerelease: boolean;
   latestVersion?: string;
+  latestIsPrerelease?: boolean;
+  isDowngrade?: boolean;
   releaseName?: string;
   releaseNotes?: string;
   releaseUrl?: string;
@@ -63,7 +69,7 @@ export interface DesktopApi {
   saveSignatures: (signatures: SignatureAsset[], activeSignatureId: string | null, activeInitialsId?: string | null) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
   getUpdateState?: () => Promise<UpdateState | null>;
-  checkForUpdates?: () => Promise<UpdateState | null>;
+  checkForUpdates?: (silent?: boolean) => Promise<UpdateState | null>;
   downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   installUpdate?: () => Promise<void>;
   toggleFullscreen?: () => Promise<void>;

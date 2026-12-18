@@ -3,14 +3,24 @@ name: Build & Release Installers
 on:
   push:
     tags:
+      # Matches both stable (v1.2.0) and beta (v1.2.0-beta.1) tags
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish artifacts to a GitHub Release (requires tag or creates draft)'
+        description: 'Publish artifacts to a GitHub Release (requires tag or creates release)'
         required: false
         default: false
         type: boolean
+      release_track:
+        description: 'Release track (auto detects from package.json version)'
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - stable
+          - beta
 
 permissions:
   contents: write
@@ -19,18 +29,33 @@ jobs:
   verify:
     name: Typecheck & Tests
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.track.outputs.version }}
+      track: ${{ steps.track.outputs.track }}
+      channel: ${{ steps.track.outputs.channel }}
+      release_type: ${{ steps.track.outputs.release_type }}
+      is_prerelease: ${{ steps.track.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
+      - name: Resolve release track
+        id: track
+        run: |
+          TAG_ARG=""
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG_ARG="--tag=${{ github.ref_name }}"
+          fi
+          node scripts/resolve-release-track.mjs $TAG_ARG --track=${{ inputs.release_track || 'auto' }}
+        shell: bash
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
 
   build:
-    name: Package (${{ matrix.label }})
+    name: Package (${{ matrix.label }} · ${{ needs.verify.outputs.track }})
     needs: verify
     strategy:
       fail-fast: false
@@ -60,18 +85,24 @@ jobs:
       - name: Build installers and update metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EP_PRE_RELEASE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
+          PUBLISH_MODE="never"
           if [[ "${{ github.ref_type }}" == "tag" || "${{ inputs.publish_release }}" == "true" ]]; then
-            npx electron-builder ${{ matrix.platform_flag }} --publish always
+            PUBLISH_MODE="always"
+          fi
+
+          if [[ "${{ needs.verify.outputs.track }}" == "beta" ]]; then
+            npx electron-builder ${{ matrix.platform_flag }} -c.publish.channel=beta -c.publish.releaseType=prerelease --publish "$PUBLISH_MODE"
           else
-            npx electron-builder ${{ matrix.platform_flag }} --publish never
+            npx electron-builder ${{ matrix.platform_flag }} --publish "$PUBLISH_MODE"
           fi
         shell: bash
 
       - name: Upload installer build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: yellowtab-${{ matrix.label }}
+          name: yellowtab-${{ needs.verify.outputs.track }}-${{ matrix.label }}
           path: |
             release/*.exe
             release/*.dmg
@@ -80,4 +111,5 @@ jobs:
             release/*.deb
             release/*.blockmap
             release/latest*.yml
+            release/beta*.yml
           if-no-files-found: error

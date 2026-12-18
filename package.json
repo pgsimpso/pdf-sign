@@ -25,6 +25,7 @@
     "package:mac": "npm run build && electron-builder --mac --publish never",
     "package:linux": "npm run build && electron-builder --linux --publish never",
     "release:win": "npm run build && electron-builder --win --publish always",
+    "release:beta:win": "npm run build && electron-builder --win -c.publish.channel=beta -c.publish.releaseType=prerelease --publish always",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run"
   },

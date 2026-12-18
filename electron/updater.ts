@@ -2,6 +2,15 @@ import { app, BrowserWindow, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
+import {
+  compareSemver,
+  isPrereleaseVersion,
+  normalizeUpdateChannel,
+  resolveUpdaterChannelConfig,
+  type UpdateChannel,
+} from './releaseTrack';
+
+export type { UpdateChannel };
 
 export type UpdatePhase =
   | 'idle'
@@ -15,8 +24,12 @@ export type UpdatePhase =
 
 export interface UpdateState {
   phase: UpdatePhase;
+  channel: UpdateChannel;
   currentVersion: string;
+  currentIsPrerelease: boolean;
   latestVersion?: string;
+  latestIsPrerelease?: boolean;
+  isDowngrade?: boolean;
   releaseName?: string;
   releaseNotes?: string;
   releaseUrl?: string;
@@ -79,23 +92,42 @@ export class AppUpdaterController {
   private isSilentCheck = false;
   private checkInFlight: Promise<UpdateState> | null = null;
   private releaseBaseUrl: string;
+  private channel: UpdateChannel;
 
-  constructor(getWindow: () => BrowserWindow | null) {
+  constructor(getWindow: () => BrowserWindow | null, initialChannel?: UpdateChannel) {
     this.getWindow = getWindow;
     this.releaseBaseUrl = readConfiguredReleaseBaseUrl();
+    const currentVersion = app.getVersion();
+    this.channel = normalizeUpdateChannel(initialChannel, currentVersion);
     this.state = {
       phase: 'idle',
-      currentVersion: app.getVersion(),
+      channel: this.channel,
+      currentVersion,
+      currentIsPrerelease: isPrereleaseVersion(currentVersion),
       canAutoDownload: supportsInPlaceAutoDownload(),
-      releaseUrl: `${this.releaseBaseUrl}/latest`,
+      releaseUrl: this.defaultReleaseUrl(),
     };
     this.configure();
+  }
+
+  private defaultReleaseUrl(): string {
+    return this.channel === 'beta' ? this.releaseBaseUrl : `${this.releaseBaseUrl}/latest`;
+  }
+
+  private applyChannelConfig() {
+    const cfg = resolveUpdaterChannelConfig(this.channel, app.getVersion());
+    // Note: electron-updater's `channel` setter forces `allowDowngrade = true`,
+    // so `allowDowngrade` must always be applied AFTER `channel`.
+    autoUpdater.channel = cfg.channel;
+    autoUpdater.allowPrerelease = cfg.allowPrerelease;
+    autoUpdater.allowDowngrade = cfg.allowDowngrade;
   }
 
   private configure() {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.autoRunAppAfterInstall = true;
+    this.applyChannelConfig();
 
     if (process.env.YELLOWTAB_DEV_UPDATER === '1') {
       autoUpdater.forceDevUpdateConfig = true;
@@ -117,6 +149,8 @@ export class AppUpdaterController {
       this.updateState({
         phase: 'available',
         latestVersion: info.version,
+        latestIsPrerelease: isPrereleaseVersion(info.version),
+        isDowngrade: compareSemver(info.version, app.getVersion()) < 0,
         releaseName: info.releaseName || `Yellowtab ${tag}`,
         releaseNotes: normalizeReleaseNotes(info.releaseNotes),
         releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
@@ -131,6 +165,8 @@ export class AppUpdaterController {
       this.updateState({
         phase: this.isSilentCheck ? 'idle' : 'not-available',
         latestVersion: info.version,
+        latestIsPrerelease: undefined,
+        isDowngrade: false,
         error: undefined,
         lastCheckedAt: new Date().toISOString(),
       });
@@ -151,6 +187,8 @@ export class AppUpdaterController {
       this.updateState({
         phase: 'downloaded',
         latestVersion: info.version,
+        latestIsPrerelease: isPrereleaseVersion(info.version),
+        isDowngrade: compareSemver(info.version, app.getVersion()) < 0,
         releaseName: info.releaseName || `Yellowtab ${tag}`,
         releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
         percent: 100,
@@ -174,10 +212,13 @@ export class AppUpdaterController {
   }
 
   private updateState(patch: Partial<UpdateState>) {
+    const currentVersion = app.getVersion();
     this.state = {
       ...this.state,
       ...patch,
-      currentVersion: app.getVersion(),
+      channel: this.channel,
+      currentVersion,
+      currentIsPrerelease: isPrereleaseVersion(currentVersion),
     };
     const win = this.getWindow();
     if (win && !win.isDestroyed()) {
@@ -187,6 +228,35 @@ export class AppUpdaterController {
 
   getState(): UpdateState {
     return { ...this.state };
+  }
+
+  setChannel(nextChannel: UpdateChannel): UpdateState {
+    const normalized = normalizeUpdateChannel(nextChannel, app.getVersion());
+    if (normalized === this.channel) {
+      return this.getState();
+    }
+    this.channel = normalized;
+    this.applyChannelConfig();
+
+    if (this.state.phase === 'downloading') {
+      this.updateState({ channel: this.channel });
+    } else {
+      this.updateState({
+        phase: 'idle',
+        channel: this.channel,
+        latestVersion: undefined,
+        latestIsPrerelease: undefined,
+        isDowngrade: false,
+        releaseName: undefined,
+        releaseNotes: undefined,
+        releaseUrl: this.defaultReleaseUrl(),
+        percent: undefined,
+        transferredBytes: undefined,
+        totalBytes: undefined,
+        error: undefined,
+      });
+    }
+    return this.getState();
   }
 
   async checkForUpdates(silent = false): Promise<UpdateState> {
@@ -209,6 +279,7 @@ export class AppUpdaterController {
     if (this.checkInFlight) return this.checkInFlight;
 
     this.isSilentCheck = silent;
+    this.applyChannelConfig();
     if (!silent) {
       this.updateState({ phase: 'checking', error: undefined });
     }
@@ -239,7 +310,7 @@ export class AppUpdaterController {
 
   async downloadUpdate(): Promise<{ ok: boolean; error?: string }> {
     if (!supportsInPlaceAutoDownload()) {
-      const targetUrl = this.state.releaseUrl || `${this.releaseBaseUrl}/latest`;
+      const targetUrl = this.state.releaseUrl || this.defaultReleaseUrl();
       await this.openExternalUrl(targetUrl);
       return { ok: true };
     }
