@@ -1,6 +1,6 @@
 {
   "name": "yellowtab-pdf",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "MIT",
   "description": "Cross-platform desktop app for filling out and signing any PDF with saved transparent signatures, initials, dates, and custom text.",
   "author": "Phil Simpson <pgsimpso@gmail.com>",
