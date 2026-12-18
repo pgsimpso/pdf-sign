@@ -1,7 +1,18 @@
-import { PDFDocument, StandardFonts, degrees, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
 import type { NormalizedRect, PlacedStamp } from '../types';
 
+export interface PdfSecurityInfo {
+  isEncrypted: boolean;
+  hasDigitalSignatures: boolean;
+}
+
+const isEncryptionError = (err: unknown): boolean =>
+  err instanceof Error && (err.name === 'EncryptedPDFError' || /encrypt/i.test(err.message));
+
 const dataUrlToBytes = (url: string) => {
+  if (typeof url !== 'string' || !url.startsWith('data:image/png;base64,')) {
+    throw new Error('Invalid signature image format.');
+  }
   const b64 = url.slice(url.indexOf(',') + 1);
   return typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(b64, 'base64')) : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 };
@@ -11,6 +22,39 @@ const parseHex = (hex?: string) => {
   const c = hex.replace(/^#/, '');
   return rgb(parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255);
 };
+
+export async function inspectPdfSecurity(pdfBytes: Uint8Array): Promise<PdfSecurityInfo> {
+  let pdfDoc: PDFDocument;
+  try {
+    pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false });
+  } catch (err) {
+    if (isEncryptionError(err)) {
+      return { isEncrypted: true, hasDigitalSignatures: false };
+    }
+    throw err;
+  }
+
+  let hasDigitalSignatures = false;
+  const typeKey = PDFName.of('Type');
+  const sigName = PDFName.of('Sig');
+  const byteRangeKey = PDFName.of('ByteRange');
+  const ftKey = PDFName.of('FT');
+  const vKey = PDFName.of('V');
+
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFDict)) continue;
+    if (
+      obj.get(typeKey) === sigName ||
+      obj.has(byteRangeKey) ||
+      (obj.get(ftKey) === sigName && obj.has(vKey))
+    ) {
+      hasDigitalSignatures = true;
+      break;
+    }
+  }
+
+  return { isEncrypted: pdfDoc.isEncrypted, hasDigitalSignatures };
+}
 
 function mapRect(page: PDFPage, rect: NormalizedRect) {
   const { x: bx, y: by, width: bw, height: bh } = page.getCropBox();
@@ -33,7 +77,16 @@ function mapRect(page: PDFPage, rect: NormalizedRect) {
 }
 
 export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: PlacedStamp[]): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
+  let pdfDoc: PDFDocument;
+  try {
+    pdfDoc = await PDFDocument.load(originalPdfBytes, { updateMetadata: false });
+  } catch (err) {
+    if (isEncryptionError(err)) {
+      throw new Error('This PDF is encrypted and cannot be saved safely. Please decrypt it first.');
+    }
+    throw err;
+  }
+
   const pages = pdfDoc.getPages();
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const pngCache = new Map<string, PDFImage>();

@@ -1,6 +1,8 @@
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { MAX_SESSION_JSON_BYTES, isValidPngDataUrl } from './security';
+import { PRIVATE_DIR_MODE, type VaultCipher, writeFileAtomic, writeFileAtomicSync } from './vaultCrypto';
 
 export interface StoredRect {
   x: number;
@@ -92,16 +94,16 @@ function packStamps(stamps: StoredStamp[]): { stamps: PersistedStamp[]; assets: 
   let nextIdx = 0;
 
   const packed: PersistedStamp[] = stamps.map((stamp) => {
-    if (!stamp.signatureDataUrl) {
-      return { ...stamp, rect: { ...stamp.rect } };
+    const { signatureDataUrl, ...rest } = stamp;
+    if (!signatureDataUrl || !isValidPngDataUrl(signatureDataUrl)) {
+      return { ...rest, rect: { ...stamp.rect } };
     }
-    let key = urlToKey.get(stamp.signatureDataUrl);
+    let key = urlToKey.get(signatureDataUrl);
     if (!key) {
       key = `a${nextIdx++}`;
-      urlToKey.set(stamp.signatureDataUrl, key);
-      assets[key] = stamp.signatureDataUrl;
+      urlToKey.set(signatureDataUrl, key);
+      assets[key] = signatureDataUrl;
     }
-    const { signatureDataUrl: _omitted, ...rest } = stamp;
     return { ...rest, rect: { ...stamp.rect }, assetKey: key };
   });
 
@@ -110,63 +112,20 @@ function packStamps(stamps: StoredStamp[]): { stamps: PersistedStamp[]; assets: 
 
 function unpackStamps(stamps: PersistedStamp[], assets: Record<string, string> | undefined): StoredStamp[] {
   return stamps.map((stamp) => {
-    const { assetKey, ...rest } = stamp;
-    const dataUrl = assetKey && assets?.[assetKey] ? assets[assetKey] : stamp.signatureDataUrl;
-    return dataUrl
-      ? { ...rest, rect: { ...stamp.rect }, signatureDataUrl: dataUrl }
+    const { assetKey, signatureDataUrl, ...rest } = stamp;
+    const rawDataUrl =
+      assetKey && assets && Object.prototype.hasOwnProperty.call(assets, assetKey)
+        ? assets[assetKey]
+        : signatureDataUrl;
+    const validDataUrl = rawDataUrl && isValidPngDataUrl(rawDataUrl) ? rawDataUrl : undefined;
+    return validDataUrl
+      ? { ...rest, rect: { ...stamp.rect }, signatureDataUrl: validDataUrl }
       : { ...rest, rect: { ...stamp.rect } };
   });
 }
 
 function countMeaningfulStamps(stamps: StoredStamp[]): number {
   return stamps.filter((s) => s.kind !== 'text' || Boolean(s.text?.trim())).length;
-}
-
-function buildTempPath(targetPath: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${targetPath}.${process.pid}.${Date.now()}.${rand}.tmp`;
-}
-
-async function renameWithRetry(src: string, dest: string): Promise<void> {
-  const delays = [15, 45, 100];
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
-    try {
-      await fs.rename(src, dest);
-      return;
-    } catch (err) {
-      lastErr = err;
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (attempt < delays.length && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
-        await new Promise((r) => setTimeout(r, delays[attempt]));
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastErr;
-}
-
-async function writeFileAtomic(targetPath: string, data: string | Buffer): Promise<void> {
-  const tmpPath = buildTempPath(targetPath);
-  try {
-    await fs.writeFile(tmpPath, data);
-    await renameWithRetry(tmpPath, targetPath);
-  } catch (err) {
-    await fs.unlink(tmpPath).catch(() => {});
-    throw err;
-  }
-}
-
-function writeFileAtomicSync(targetPath: string, data: string | Buffer): void {
-  const tmpPath = buildTempPath(targetPath);
-  try {
-    fsSync.writeFileSync(tmpPath, data);
-    fsSync.renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try { fsSync.unlinkSync(tmpPath); } catch {}
-    throw err;
-  }
 }
 
 function isValidSummary(raw: unknown): raw is SessionSummary {
@@ -185,18 +144,41 @@ function isValidSummary(raw: unknown): raw is SessionSummary {
   );
 }
 
+function stripSummaryPath(summary: SessionSummary, id: string): SessionSummary {
+  const { sourceFilePath: _omitted, ...rest } = summary;
+  return { ...rest, id };
+}
+
 export class SessionStore {
   private readonly rootDir: string;
   private readonly maxSessions: number;
+  private readonly cipher: VaultCipher | null;
   private readonly queues = new Map<string, Promise<unknown>>();
 
-  constructor(rootDir: string, options?: { maxSessions?: number }) {
+  constructor(rootDir: string, options?: { maxSessions?: number; cipher?: VaultCipher | null }) {
     this.rootDir = rootDir;
     this.maxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    this.cipher = options?.cipher ?? null;
   }
 
   private sessionDir(safeId: string): string {
     return path.join(this.rootDir, safeId);
+  }
+
+  private encodeBytes(plain: Buffer): Buffer {
+    return this.cipher ? this.cipher.encrypt(plain) : plain;
+  }
+
+  private decodeBytes(raw: Buffer): Buffer {
+    return this.cipher ? this.cipher.decrypt(raw) : raw;
+  }
+
+  private serializePayload(payload: PersistedSessionFile): Buffer {
+    const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf-8');
+    if (jsonBuf.byteLength > MAX_SESSION_JSON_BYTES) {
+      throw new Error('Session data exceeds maximum allowed size.');
+    }
+    return this.encodeBytes(jsonBuf);
   }
 
   private enqueue<T>(safeId: string, task: () => Promise<T>): Promise<T> {
@@ -221,7 +203,6 @@ export class SessionStore {
     const summary: SessionSummary = {
       id: safeId,
       fileName: request.fileName,
-      sourceFilePath: request.sourceFilePath ?? existing?.summary.sourceFilePath,
       pageCount: Math.max(0, Math.round(request.pageCount)),
       stampCount: countMeaningfulStamps(request.stamps),
       createdAt: existing?.summary.createdAt ?? now,
@@ -243,7 +224,10 @@ export class SessionStore {
     const safeId = sanitizeSessionId(request.id);
     return this.enqueue(safeId, async () => {
       const dir = this.sessionDir(safeId);
-      await fs.mkdir(dir, { recursive: true });
+      await fs.mkdir(this.rootDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+      await fs.chmod(this.rootDir, PRIVATE_DIR_MODE).catch(() => {});
+      await fs.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+      await fs.chmod(dir, PRIVATE_DIR_MODE).catch(() => {});
 
       const pdfPath = path.join(dir, SESSION_PDF_FILE);
       const metaPath = path.join(dir, SESSION_META_FILE);
@@ -253,7 +237,7 @@ export class SessionStore {
         if (buf.byteLength > MAX_PDF_BYTES) {
           throw new Error('PDF exceeds maximum auto-save size limit.');
         }
-        await writeFileAtomic(pdfPath, buf);
+        await writeFileAtomic(pdfPath, this.encodeBytes(buf));
       } else {
         try {
           await fs.access(pdfPath);
@@ -264,13 +248,14 @@ export class SessionStore {
 
       let existing: PersistedSessionFile | null = null;
       try {
-        existing = JSON.parse(await fs.readFile(metaPath, 'utf-8')) as PersistedSessionFile;
+        const metaRaw = this.decodeBytes(await fs.readFile(metaPath)).toString('utf-8');
+        existing = JSON.parse(metaRaw) as PersistedSessionFile;
       } catch {
         existing = null;
       }
 
       const payload = this.buildPersistedPayload(safeId, request, existing);
-      await writeFileAtomic(metaPath, JSON.stringify(payload));
+      await writeFileAtomic(metaPath, this.serializePayload(payload));
       await this.pruneSessions(safeId);
       return payload.summary;
     });
@@ -280,7 +265,10 @@ export class SessionStore {
     try {
       const safeId = sanitizeSessionId(request.id);
       const dir = this.sessionDir(safeId);
-      fsSync.mkdirSync(dir, { recursive: true });
+      fsSync.mkdirSync(this.rootDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+      try { fsSync.chmodSync(this.rootDir, PRIVATE_DIR_MODE); } catch {}
+      fsSync.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+      try { fsSync.chmodSync(dir, PRIVATE_DIR_MODE); } catch {}
 
       const pdfPath = path.join(dir, SESSION_PDF_FILE);
       const metaPath = path.join(dir, SESSION_META_FILE);
@@ -288,20 +276,21 @@ export class SessionStore {
       if (request.pdfBytes !== undefined) {
         const buf = toBuffer(request.pdfBytes);
         if (buf.byteLength > MAX_PDF_BYTES) return false;
-        writeFileAtomicSync(pdfPath, buf);
+        writeFileAtomicSync(pdfPath, this.encodeBytes(buf));
       } else if (!fsSync.existsSync(pdfPath)) {
         return false;
       }
 
       let existing: PersistedSessionFile | null = null;
       try {
-        existing = JSON.parse(fsSync.readFileSync(metaPath, 'utf-8')) as PersistedSessionFile;
+        const metaRaw = this.decodeBytes(fsSync.readFileSync(metaPath)).toString('utf-8');
+        existing = JSON.parse(metaRaw) as PersistedSessionFile;
       } catch {
         existing = null;
       }
 
       const payload = this.buildPersistedPayload(safeId, request, existing);
-      writeFileAtomicSync(metaPath, JSON.stringify(payload));
+      writeFileAtomicSync(metaPath, this.serializePayload(payload));
       return true;
     } catch {
       return false;
@@ -320,9 +309,10 @@ export class SessionStore {
         const pdfPath = path.join(dir, SESSION_PDF_FILE);
         try {
           await fs.access(pdfPath);
-          const parsed = JSON.parse(await fs.readFile(metaPath, 'utf-8')) as Partial<PersistedSessionFile>;
+          const metaRaw = this.decodeBytes(await fs.readFile(metaPath)).toString('utf-8');
+          const parsed = JSON.parse(metaRaw) as Partial<PersistedSessionFile>;
           if (isValidSummary(parsed.summary)) {
-            summaries.push({ ...parsed.summary, id: entry.name });
+            summaries.push(stripSummaryPath(parsed.summary, entry.name));
           }
         } catch {
           // Ignore incomplete or corrupt session folders
@@ -351,16 +341,24 @@ export class SessionStore {
     const pdfPath = path.join(dir, SESSION_PDF_FILE);
 
     try {
-      const [metaRaw, pdfBuf] = await Promise.all([
-        fs.readFile(metaPath, 'utf-8'),
+      const [metaEnc, pdfEnc] = await Promise.all([
+        fs.readFile(metaPath),
         fs.readFile(pdfPath),
       ]);
-      const parsed = JSON.parse(metaRaw) as Partial<PersistedSessionFile>;
+      const metaBuf = this.decodeBytes(metaEnc);
+      if (metaBuf.byteLength > MAX_SESSION_JSON_BYTES) {
+        return null;
+      }
+      const pdfBuf = this.decodeBytes(pdfEnc);
+      if (pdfBuf.byteLength > MAX_PDF_BYTES) {
+        return null;
+      }
+      const parsed = JSON.parse(metaBuf.toString('utf-8')) as Partial<PersistedSessionFile>;
       if (!isValidSummary(parsed.summary) || !Array.isArray(parsed.stamps)) {
         return null;
       }
       return {
-        summary: { ...parsed.summary, id: safeId },
+        summary: stripSummaryPath(parsed.summary, safeId),
         pdfBytes: new Uint8Array(pdfBuf.buffer, pdfBuf.byteOffset, pdfBuf.byteLength),
         stamps: unpackStamps(parsed.stamps, parsed.assets),
         zoom: typeof parsed.zoom === 'number' ? parsed.zoom : undefined,
@@ -368,6 +366,60 @@ export class SessionStore {
       };
     } catch {
       return null;
+    }
+  }
+
+  async purgeSignatureIds(signatureIds: Iterable<string>): Promise<void> {
+    const deletedSet = new Set<string>();
+    for (const raw of signatureIds) {
+      if (typeof raw === 'string' && raw.length > 0) deletedSet.add(raw);
+    }
+    if (deletedSet.size === 0) return;
+
+    let entries: fsSync.Dirent[];
+    try {
+      entries = await fs.readdir(this.rootDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      let safeId: string;
+      try {
+        safeId = sanitizeSessionId(entry.name);
+      } catch {
+        continue;
+      }
+      if (safeId !== entry.name) continue;
+
+      await this.enqueue(safeId, async () => {
+        const metaPath = path.join(this.sessionDir(safeId), SESSION_META_FILE);
+        let parsed: PersistedSessionFile;
+        try {
+          const metaRaw = this.decodeBytes(await fs.readFile(metaPath)).toString('utf-8');
+          parsed = JSON.parse(metaRaw) as PersistedSessionFile;
+        } catch {
+          return;
+        }
+        if (!isValidSummary(parsed.summary) || !Array.isArray(parsed.stamps)) return;
+
+        const unpacked = unpackStamps(parsed.stamps, parsed.assets);
+        const filtered = unpacked.filter((s) => !s.signatureId || !deletedSet.has(s.signatureId));
+        if (filtered.length === unpacked.length) return;
+
+        const { stamps, assets } = packStamps(filtered);
+        const nextPayload: PersistedSessionFile = {
+          ...parsed,
+          summary: {
+            ...stripSummaryPath(parsed.summary, safeId),
+            stampCount: countMeaningfulStamps(filtered),
+          },
+          stamps,
+          assets,
+        };
+        await writeFileAtomic(metaPath, this.serializePayload(nextPayload));
+      });
     }
   }
 

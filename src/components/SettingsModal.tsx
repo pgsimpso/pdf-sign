@@ -7,6 +7,8 @@ interface SettingsModalProps {
   settings: AppSettings;
   isDesktop: boolean;
   updateState: UpdateState | null;
+  sessionCount: number;
+  onClearSessions: () => void;
   onSave: (next: AppSettings) => void;
   onCheckUpdates: (channel?: UpdateChannel) => void;
   onDownloadUpdate: () => void;
@@ -56,6 +58,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   isDesktop,
   updateState,
+  sessionCount,
+  onClearSessions,
   onSave,
   onCheckUpdates,
   onDownloadUpdate,
@@ -81,7 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex items-start justify-between px-8 pt-7 pb-2">
           <div>
             <h2 className="text-lg font-semibold text-slate-950 tracking-tight">Settings</h2>
-            <p className="text-xs text-slate-500 mt-1">Default date format and app updates.</p>
+            <p className="text-xs text-slate-500 mt-1">Date format, privacy, and app updates.</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="p-1.5 -mr-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition">
             <X className="w-5 h-5" />
@@ -107,6 +111,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               })}
             </div>
           </fieldset>
+
+          <section className="space-y-4">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Privacy</h3>
+
+            <label className="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div className="text-[13px] font-medium text-slate-900">Save local drafts</div>
+                <div className="text-xs text-slate-500">Keep encrypted drafts on this device to resume unfinished PDFs.</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.saveSessions}
+                onChange={(e) => setDraft((p) => ({ ...p, saveSessions: e.target.checked }))}
+                className="w-4 h-4 accent-sign-navy rounded shrink-0"
+              />
+            </label>
+
+            <label className={`flex items-center justify-between gap-4 ${draft.saveSessions ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}>
+              <div>
+                <div className="text-[13px] font-medium text-slate-900">Clear after export</div>
+                <div className="text-xs text-slate-500">Delete the local draft immediately after saving a signed PDF.</div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!draft.saveSessions}
+                checked={draft.clearSessionOnExport}
+                onChange={(e) => setDraft((p) => ({ ...p, clearSessionOnExport: e.target.checked }))}
+                className="w-4 h-4 accent-sign-navy rounded shrink-0"
+              />
+            </label>
+
+            {sessionCount > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-100/80 px-3.5 py-2.5">
+                <div className="text-xs text-slate-600">
+                  {sessionCount === 1 ? '1 local draft stored.' : `${sessionCount} local drafts stored.`}
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearSessions}
+                  className="px-3 py-1.5 rounded-md bg-white hover:bg-rose-50 border border-slate-200 text-rose-600 text-xs font-medium shrink-0 transition"
+                >
+                  Clear Drafts
+                </button>
+              </div>
+            )}
+          </section>
 
           <section className="space-y-4">
             <h3 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Updates</h3>

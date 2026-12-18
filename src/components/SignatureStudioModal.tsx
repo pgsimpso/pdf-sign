@@ -108,7 +108,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
   const [assetKind, setAssetKind] = useState<AssetKind>(initialMode);
   const [tab, setTab] = useState<'type' | 'draw' | 'extract'>(initialMode === 'initials' ? 'type' : 'extract');
   const [sigName, setSigName] = useState(initialMode === 'initials' ? 'My Initials' : 'My Signature');
-  const [typedText, setTypedText] = useState('PS');
+  const [typedText, setTypedText] = useState('AB');
   const [typedStyle, setTypedStyle] = useState<InitialsFontStyle>('script');
   const [rawImageUrl, setRawImageUrl] = useState<string | null>(null);
   const [extracted, setExtracted] = useState<{ url: string; w: number; h: number } | null>(null);
@@ -384,7 +384,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                     maxLength={5}
                     value={typedText}
                     onChange={(e) => setTypedText(e.target.value)}
-                    placeholder="PS"
+                    placeholder="AB"
                     className="w-full px-3.5 py-2.5 text-lg font-semibold tracking-widest uppercase rounded-lg bg-slate-100 text-slate-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-400 transition"
                   />
                 </div>

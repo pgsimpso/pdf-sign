@@ -22,6 +22,8 @@ export interface AppSettings {
   activeInitialsId?: string | null;
   autoCheckUpdates: boolean;
   updateChannel: UpdateChannel;
+  saveSessions: boolean;
+  clearSessionOnExport: boolean;
 }
 
 export type UpdatePhase =
@@ -55,7 +57,7 @@ export interface UpdateState {
 
 export interface PersistedStore { signatures: SignatureAsset[]; settings: AppSettings; }
 export interface PdfPageInfo { pageIndex: number; width: number; height: number; rotation: number; }
-export interface OpenPdfResult { filePath: string; fileName: string; bytes: Uint8Array; }
+export interface OpenPdfResult { filePath?: string; fileName: string; bytes: Uint8Array; }
 export interface SavePdfResult { saved: boolean; filePath?: string; error?: string; }
 
 export interface SessionSummary {
@@ -99,7 +101,6 @@ export interface DesktopApi {
   savePdfDialog: (defaultName: string, bytes: Uint8Array) => Promise<SavePdfResult>;
   revealInFolder: (filePath: string) => Promise<void>;
   openPath: (filePath: string) => Promise<void>;
-  openExternalUrl?: (url: string) => Promise<void>;
   loadStore: () => Promise<PersistedStore>;
   saveSignatures: (signatures: SignatureAsset[], activeSignatureId: string | null, activeInitialsId?: string | null) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
@@ -114,7 +115,6 @@ export interface DesktopApi {
   downloadUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   installUpdate?: () => Promise<void>;
   toggleFullscreen?: () => Promise<void>;
-  toggleDevTools?: () => Promise<void>;
   quitApp?: () => Promise<void>;
   onUpdateStateChange?: (listener: (state: UpdateState) => void) => () => void;
 }

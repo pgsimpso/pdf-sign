@@ -1,8 +1,10 @@
+import * as crypto from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SessionStore, sanitizeSessionId, type StoredStamp } from '../electron/sessionStore';
+import { ENCRYPTED_MAGIC, VaultCipher } from '../electron/vaultCrypto';
 
 const FAKE_PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
 const FAKE_SIG_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -62,7 +64,10 @@ describe('SessionStore', () => {
     // Verify deduplication on disk (two stamps sharing one signatureDataUrl -> 1 asset entry)
     const rawJson = JSON.parse(
       await fs.readFile(path.join(tmpRoot, 'sess-alpha', 'session.json'), 'utf-8')
-    ) as { assets: Record<string, string>; stamps: Array<{ assetKey?: string; signatureDataUrl?: string }> };
+    ) as { summary: { sourceFilePath?: string }; assets: Record<string, string>; stamps: Array<{ assetKey?: string; signatureDataUrl?: string }> };
+    // Verify sourceFilePath is never persisted or returned
+    expect(summary1.sourceFilePath).toBeUndefined();
+    expect(rawJson.summary.sourceFilePath).toBeUndefined();
     expect(Object.keys(rawJson.assets)).toHaveLength(1);
     expect(rawJson.stamps[0].assetKey).toBe('a0');
     expect(rawJson.stamps[1].assetKey).toBe('a0');
@@ -82,7 +87,7 @@ describe('SessionStore', () => {
     });
 
     expect(summary2.createdAt).toBe(summary1.createdAt);
-    expect(summary2.sourceFilePath).toBe('C:\\Users\\demo\\Contract.pdf');
+    expect(summary2.sourceFilePath).toBeUndefined();
     expect(summary2.stampCount).toBe(1);
     expect(summary2.lastExportedAt).toBe(exportedAt);
     expect(summary2.hasUnsavedChanges).toBe(false);
@@ -218,5 +223,115 @@ describe('SessionStore', () => {
 
     await store.clearSessions();
     expect(await store.listSessions()).toEqual([]);
+  });
+
+  it('encrypts source.pdf and session.json at rest and reads legacy plaintext sessions seamlessly', async () => {
+    const legacyStore = new SessionStore(tmpRoot);
+    await legacyStore.saveSession({
+      id: 'sess-legacy',
+      fileName: 'Legacy.pdf',
+      pageCount: 1,
+      stamps: [makeSigStamp('s-legacy')],
+      hasUnsavedChanges: true,
+      pdfBytes: FAKE_PDF,
+    });
+
+    const cipher = new VaultCipher(crypto.randomBytes(32));
+    const encStore = new SessionStore(tmpRoot, { cipher });
+
+    // Backward-compatible read of legacy plaintext
+    const loadedLegacy = await encStore.loadSession('sess-legacy');
+    expect(loadedLegacy).not.toBeNull();
+    expect(Array.from(loadedLegacy!.pdfBytes)).toEqual(Array.from(FAKE_PDF));
+    expect(loadedLegacy!.stamps[0].signatureDataUrl).toBe(FAKE_SIG_URL);
+
+    // Save a new encrypted session
+    await encStore.saveSession({
+      id: 'sess-enc',
+      fileName: 'Secret.pdf',
+      pageCount: 2,
+      stamps: [makeSigStamp('s-enc')],
+      hasUnsavedChanges: true,
+      pdfBytes: FAKE_PDF,
+    });
+
+    const diskPdf = await fs.readFile(path.join(tmpRoot, 'sess-enc', 'source.pdf'));
+    const diskMeta = await fs.readFile(path.join(tmpRoot, 'sess-enc', 'session.json'));
+    expect(diskPdf.subarray(0, ENCRYPTED_MAGIC.byteLength).equals(ENCRYPTED_MAGIC)).toBe(true);
+    expect(diskMeta.subarray(0, ENCRYPTED_MAGIC.byteLength).equals(ENCRYPTED_MAGIC)).toBe(true);
+    expect(diskPdf.includes(Buffer.from('%PDF-'))).toBe(false);
+    expect(diskMeta.includes(Buffer.from('Secret.pdf'))).toBe(false);
+
+    // Decrypts cleanly through listSessions and loadSession
+    const list = await encStore.listSessions();
+    expect(list.map((s) => s.id)).toEqual(expect.arrayContaining(['sess-legacy', 'sess-enc']));
+
+    const loadedEnc = await encStore.loadSession('sess-enc');
+    expect(loadedEnc).not.toBeNull();
+    expect(Array.from(loadedEnc!.pdfBytes)).toEqual(Array.from(FAKE_PDF));
+    expect(loadedEnc!.stamps[0].signatureDataUrl).toBe(FAKE_SIG_URL);
+  });
+
+  it('drops non-PNG and external URLs from signatureDataUrl on save and load', async () => {
+    const store = new SessionStore(tmpRoot);
+    await store.saveSession({
+      id: 'sess-bad-url',
+      fileName: 'Bad.pdf',
+      pageCount: 1,
+      stamps: [
+        makeSigStamp('s-ext', 0, 'https://attacker.example/track.png'),
+        makeSigStamp('s-svg', 0, 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
+        makeSigStamp('s-ok', 0, FAKE_SIG_URL),
+      ],
+      hasUnsavedChanges: true,
+      pdfBytes: FAKE_PDF,
+    });
+
+    const loaded = await store.loadSession('sess-bad-url');
+    expect(loaded?.stamps.find((s) => s.id === 's-ext')?.signatureDataUrl).toBeUndefined();
+    expect(loaded?.stamps.find((s) => s.id === 's-svg')?.signatureDataUrl).toBeUndefined();
+    expect(loaded?.stamps.find((s) => s.id === 's-ok')?.signatureDataUrl).toBe(FAKE_SIG_URL);
+
+    // Tampered session.json with prototype key / external asset URL is also stripped on load
+    const metaPath = path.join(tmpRoot, 'sess-bad-url', 'session.json');
+    const tampered = JSON.parse(await fs.readFile(metaPath, 'utf-8'));
+    tampered.assets = { evil: 'https://evil.example/pixel.png' };
+    tampered.stamps = [
+      { id: 't1', pageIndex: 0, kind: 'signature', rect: { x: 0, y: 0, width: 0.2, height: 0.05 }, assetKey: 'evil' },
+      { id: 't2', pageIndex: 0, kind: 'signature', rect: { x: 0, y: 0, width: 0.2, height: 0.05 }, assetKey: 'toString' },
+    ];
+    await fs.writeFile(metaPath, JSON.stringify(tampered), 'utf-8');
+
+    const loadedTampered = await store.loadSession('sess-bad-url');
+    expect(loadedTampered?.stamps[0].signatureDataUrl).toBeUndefined();
+    expect(loadedTampered?.stamps[1].signatureDataUrl).toBeUndefined();
+  });
+
+  it('purges embedded signature copies from sessions when signature IDs are deleted', async () => {
+    const store = new SessionStore(tmpRoot);
+    await store.saveSession({
+      id: 'sess-purge',
+      fileName: 'Purge.pdf',
+      pageCount: 1,
+      stamps: [
+        { ...makeSigStamp('s-del', 0), signatureId: 'sig-delete-me' },
+        { ...makeSigStamp('s-keep', 0), signatureId: 'sig-keep-me' },
+        { id: 's-date', pageIndex: 0, kind: 'date', rect: { x: 0.5, y: 0.5, width: 0.16, height: 0.03 }, text: '12/18/2026' },
+      ],
+      hasUnsavedChanges: true,
+      pdfBytes: FAKE_PDF,
+    });
+
+    await store.purgeSignatureIds(['sig-delete-me']);
+
+    const loaded = await store.loadSession('sess-purge');
+    expect(loaded?.stamps.map((s) => s.id)).toEqual(['s-keep', 's-date']);
+    expect(loaded?.summary.stampCount).toBe(2);
+
+    // Deleting the remaining signature also drops the PNG from assets on disk
+    await store.purgeSignatureIds(['sig-keep-me']);
+    const raw = JSON.parse(await fs.readFile(path.join(tmpRoot, 'sess-purge', 'session.json'), 'utf-8'));
+    expect(Object.keys(raw.assets)).toHaveLength(0);
+    expect(raw.summary.stampCount).toBe(1);
   });
 });

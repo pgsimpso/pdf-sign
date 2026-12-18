@@ -13,7 +13,7 @@ import type {
 } from './types';
 import { DEFAULT_SETTINGS, getDesktopApi } from './hooks/useDesktopApi';
 import { loadPdfDocument } from './lib/pdfLoader';
-import { exportSignedPdf } from './lib/pdfExporter';
+import { exportSignedPdf, inspectPdfSecurity } from './lib/pdfExporter';
 import { getTodayFormatted } from './lib/dateUtils';
 import { clamp } from './lib/mathUtils';
 import { filterRestorableStamps, upsertSessionSummary } from './lib/sessionUtils';
@@ -39,7 +39,6 @@ export function App() {
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [sourceFilePath, setSourceFilePath] = useState<string | undefined>(undefined);
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pages, setPages] = useState<PdfPageInfo[]>([]);
@@ -74,6 +73,8 @@ export function App() {
   const lastLoadedZoomRef = useRef<number>(zoom);
   const pendingScrollRestoreRef = useRef<number | null>(null);
   const savedScrollTopRef = useRef<number>(0);
+  const saveSessionsRef = useRef<boolean>(settings.saveSessions);
+  saveSessionsRef.current = settings.saveSessions;
 
   const fullSignatures = signatures.filter((s) => (s.assetKind ?? 'signature') === 'signature');
   const initialAssets = signatures.filter((s) => s.assetKind === 'initials');
@@ -145,7 +146,6 @@ export function App() {
     const req: SessionSaveRequest = {
       id: activeSessionId,
       fileName,
-      sourceFilePath,
       pageCount: pages.length,
       stamps: nextStamps,
       zoom,
@@ -171,6 +171,7 @@ export function App() {
       overrides?: Partial<Pick<SessionSaveRequest, 'hasUnsavedChanges' | 'lastExportedAt' | 'stamps'>>
     ): Promise<void> => {
       clearPendingSaveTimer();
+      if (!saveSessionsRef.current) return;
       const snapshot = buildSessionSnapshotRef.current(overrides);
       if (!snapshot) return;
       const savingId = snapshot.id;
@@ -196,6 +197,7 @@ export function App() {
 
   const flushActiveSessionAsync = useCallback(async () => {
     clearPendingSaveTimer();
+    if (!saveSessionsRef.current) return;
     const snapshot = buildSessionSnapshotRef.current();
     if (!snapshot) return;
     const scrollChanged =
@@ -208,6 +210,7 @@ export function App() {
 
   const flushActiveSessionOnUnload = useCallback(() => {
     clearPendingSaveTimer();
+    if (!saveSessionsRef.current) return;
     const snapshot = buildSessionSnapshotRef.current();
     if (!snapshot) return;
     const scrollChanged =
@@ -233,9 +236,14 @@ export function App() {
     if (stamps === lastLoadedStampsRef.current) return;
     if (!sessionPersistedRef.current && stamps.length === 0) return;
 
-    dirtyForSaveRef.current = true;
     setHasUnsavedChanges(true);
     clearPendingSaveTimer();
+    if (!settings.saveSessions) {
+      dirtyForSaveRef.current = false;
+      setSaveStatus('idle');
+      return;
+    }
+    dirtyForSaveRef.current = true;
 
     // Persist immediately on the very first stamp so source.pdf is cached right away
     const delay = sessionPersistedRef.current ? AUTOSAVE_DEBOUNCE_MS : 0;
@@ -248,11 +256,11 @@ export function App() {
       saveTimerRef.current = null;
       void persistSnapshot({ hasUnsavedChanges: true });
     }, delay);
-  }, [stamps, activeSessionId, pdfBytes, clearPendingSaveTimer, persistSnapshot]);
+  }, [stamps, activeSessionId, pdfBytes, settings.saveSessions, clearPendingSaveTimer, persistSnapshot]);
 
   // Persist zoom changes for already-tracked sessions without altering hasUnsavedChanges
   useEffect(() => {
-    if (!activeSessionId || !pdfBytes || !sessionPersistedRef.current) return;
+    if (!activeSessionId || !pdfBytes || !sessionPersistedRef.current || !settings.saveSessions) return;
     if (zoom === lastLoadedZoomRef.current) return;
     lastLoadedZoomRef.current = zoom;
     dirtyForSaveRef.current = true;
@@ -261,7 +269,7 @@ export function App() {
       saveTimerRef.current = null;
       void persistSnapshot();
     }, 500);
-  }, [zoom, activeSessionId, pdfBytes, clearPendingSaveTimer, persistSnapshot]);
+  }, [zoom, activeSessionId, pdfBytes, settings.saveSessions, clearPendingSaveTimer, persistSnapshot]);
 
   // Restore scroll position after resuming a session
   useEffect(() => {
@@ -316,7 +324,7 @@ export function App() {
     setShowSigStudio(true);
   };
 
-  const openPdfBytes = async (name: string, bytes: Uint8Array, filePath?: string) => {
+  const openPdfBytes = async (name: string, bytes: Uint8Array) => {
     try {
       await flushActiveSessionAsync();
       const loaded = await loadPdfDocument(bytes);
@@ -330,7 +338,6 @@ export function App() {
 
       setActiveSessionId(uid('sess'));
       setFileName(name);
-      setSourceFilePath(filePath);
       setPdfBytes(bytes);
       setPdfDoc(loaded.doc);
       setPages(loaded.pages);
@@ -343,6 +350,25 @@ export function App() {
       setHasUnsavedChanges(false);
       setSaveStatus('idle');
       setLastSavedAt(null);
+
+      try {
+        const sec = await inspectPdfSecurity(bytes);
+        if (sec.isEncrypted) {
+          pushToast({
+            tone: 'error',
+            title: 'Encrypted PDF',
+            description: 'This PDF is encrypted and cannot be saved cleanly until decrypted.',
+          });
+        } else if (sec.hasDigitalSignatures) {
+          pushToast({
+            tone: 'info',
+            title: 'Digitally signed PDF',
+            description: 'Saving will add visual stamps and invalidate existing digital signatures.',
+          });
+        }
+      } catch {
+        // Non-fatal inspection error
+      }
     } catch (err) {
       pushToast({ tone: 'error', title: 'Unable to open PDF', description: err instanceof Error ? err.message : 'The file may be corrupted or unsupported.' });
     }
@@ -382,7 +408,6 @@ export function App() {
 
       setActiveSessionId(loadedSession.summary.id);
       setFileName(loadedSession.summary.fileName);
-      setSourceFilePath(loadedSession.summary.sourceFilePath);
       setPdfBytes(loadedSession.pdfBytes);
       setPdfDoc(loadedDoc.doc);
       setPages(loadedDoc.pages);
@@ -419,7 +444,6 @@ export function App() {
 
     setActiveSessionId(null);
     setFileName(null);
-    setSourceFilePath(undefined);
     setPdfBytes(null);
     setPdfDoc(null);
     setPages([]);
@@ -461,7 +485,7 @@ export function App() {
 
   const handleOpenPdfDialog = async () => {
     const res = await api.openPdfDialog();
-    if (res) await openPdfBytes(res.fileName, res.bytes, res.filePath);
+    if (res) await openPdfBytes(res.fileName, res.bytes);
   };
 
   const handleDropPdfFile = async (file: File) =>
@@ -575,7 +599,11 @@ export function App() {
   const handleJumpToStamp = (stamp: PlacedStamp) => {
     setSelectedStampId(stamp.id);
     const root = scrollContainerRef.current;
-    (root?.querySelector(`[data-stamp-id="${stamp.id}"]`) ?? root?.querySelector(`[data-page-index="${stamp.pageIndex}"]`))
+    const escapedId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(stamp.id)
+        : stamp.id.replace(/["\\]/g, '\\$&');
+    (root?.querySelector(`[data-stamp-id="${escapedId}"]`) ?? root?.querySelector(`[data-page-index="${stamp.pageIndex}"]`))
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
@@ -591,7 +619,15 @@ export function App() {
         const exportedAt = new Date().toISOString();
         setLastExportedAt(exportedAt);
         setHasUnsavedChanges(false);
-        if (sessionPersistedRef.current || nonEmptyStamps.length > 0) {
+        if (settings.clearSessionOnExport && activeSessionId) {
+          clearPendingSaveTimer();
+          sessionPersistedRef.current = false;
+          dirtyForSaveRef.current = false;
+          setSaveStatus('idle');
+          setLastSavedAt(null);
+          await api.deleteSession(activeSessionId);
+          setSessions((prev) => prev.filter((s) => s.id !== activeSessionId));
+        } else if (settings.saveSessions && (sessionPersistedRef.current || nonEmptyStamps.length > 0)) {
           void persistSnapshot({
             stamps: nonEmptyStamps,
             lastExportedAt: exportedAt,
@@ -818,6 +854,8 @@ export function App() {
           settings={settings}
           isDesktop={api.isElectron}
           updateState={updateState}
+          sessionCount={sessions.length}
+          onClearSessions={() => void handleClearSessions()}
           onSave={async (next) => {
             const trackChanged = next.updateChannel !== settings.updateChannel;
             setSettings(next);

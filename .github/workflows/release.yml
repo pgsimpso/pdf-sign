@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -53,9 +53,17 @@ jobs:
           cache: npm
       - name: Resolve release track
         id: track
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_TRACK: ${{ inputs.release_track || 'auto' }}
         run: |
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "branch" ]]; then
-            RELEASE_TAGS=$(git ls-remote --tags origin 'v*.*.*' | awk -v sha="${{ github.sha }}" '$1 == sha { sub(/^refs\/tags\//, "", $2); sub(/\^\{\}$/, "", $2); print $2 }')
+          if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "branch" ]]; then
+            RELEASE_TAGS=$(git ls-remote --tags origin 'v*.*.*' | awk -v sha="$COMMIT_SHA" '$1 == sha { sub(/^refs\/tags\//, "", $2); sub(/\^\{\}$/, "", $2); print $2 }')
             if [[ -n "$RELEASE_TAGS" ]]; then
               echo "HEAD already has release tag(s): $RELEASE_TAGS — skipping duplicate auto-beta build."
               echo "should_run=false" >> "$GITHUB_OUTPUT"
@@ -64,21 +72,21 @@ jobs:
             fi
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            node scripts/resolve-release-track.mjs --auto-beta --run-number="${{ github.run_number }}" --track=beta
-          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            node scripts/resolve-release-track.mjs --auto-beta --run-number="$RUN_NUMBER" --track=beta
+          elif [[ "$REF_TYPE" == "tag" ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            node scripts/resolve-release-track.mjs --tag="${{ github.ref_name }}" --track=auto
+            node scripts/resolve-release-track.mjs --tag="$REF_NAME" --track=auto
           else
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             SHOULD_PUBLISH="false"
-            if [[ "${{ inputs.publish_release }}" == "true" ]]; then
+            if [[ "$INPUT_PUBLISH" == "true" ]]; then
               SHOULD_PUBLISH="true"
             fi
             echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
-            REQUESTED_TRACK="${{ inputs.release_track || 'auto' }}"
+            REQUESTED_TRACK="$INPUT_TRACK"
             if [[ "$REQUESTED_TRACK" == "beta" && "$SHOULD_PUBLISH" == "true" ]]; then
-              node scripts/resolve-release-track.mjs --auto-beta --run-number="${{ github.run_number }}" --track=beta
+              node scripts/resolve-release-track.mjs --auto-beta --run-number="$RUN_NUMBER" --track=beta
             else
               node scripts/resolve-release-track.mjs --track="$REQUESTED_TRACK"
             fi
@@ -120,7 +128,9 @@ jobs:
       - run: npm ci
 
       - name: Set build version
-        run: npm version "${{ needs.verify.outputs.version }}" --no-git-tag-version --allow-same-version
+        env:
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: npm version "$BUILD_VERSION" --no-git-tag-version --allow-same-version
         shell: bash
 
       - run: npm run build
@@ -128,11 +138,13 @@ jobs:
       - name: Build installers and update metadata
         env:
           EP_PRE_RELEASE: ${{ needs.verify.outputs.is_prerelease }}
+          BUILD_TRACK: ${{ needs.verify.outputs.track }}
+          PLATFORM_FLAG: ${{ matrix.platform_flag }}
         run: |
-          if [[ "${{ needs.verify.outputs.track }}" == "beta" ]]; then
-            npx electron-builder ${{ matrix.platform_flag }} -c.publish.channel=beta -c.publish.releaseType=prerelease --publish never
+          if [[ "$BUILD_TRACK" == "beta" ]]; then
+            npx electron-builder "$PLATFORM_FLAG" -c.publish.channel=beta -c.publish.releaseType=prerelease --publish never
           else
-            npx electron-builder ${{ matrix.platform_flag }} --publish never
+            npx electron-builder "$PLATFORM_FLAG" --publish never
           fi
         shell: bash
 
@@ -155,6 +167,8 @@ jobs:
     name: Publish (${{ needs.verify.outputs.track }} · ${{ needs.verify.outputs.tag }})
     needs: [verify, build]
     if: needs.verify.outputs.should_run == 'true' && needs.verify.outputs.should_publish == 'true'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,6 +187,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           shopt -s nullglob
           ASSETS=(release-assets/*)
@@ -181,18 +198,20 @@ jobs:
             exit 1
           fi
 
-          TAG="${{ needs.verify.outputs.tag }}"
-          IS_PRERELEASE="${{ needs.verify.outputs.is_prerelease }}"
-
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            else
+              echo "Refusing to overwrite existing stable release tag '$TAG'." >&2
+              exit 1
+            fi
           else
             EXTRA_FLAGS=()
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               EXTRA_FLAGS+=(--prerelease)
             fi
             gh release create "$TAG" "${ASSETS[@]}" \
-              --target "${{ github.sha }}" \
+              --target "$TARGET_SHA" \
               --title "Yellowtab $TAG" \
               --generate-notes \
               "${EXTRA_FLAGS[@]}"
@@ -203,9 +222,11 @@ jobs:
         if: needs.verify.outputs.track == 'beta'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PROTECT_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           node scripts/prune-beta-releases.mjs \
-            --repo="${{ github.repository }}" \
+            --repo="$REPO" \
             --keep=3 \
-            --protect-tag="${{ needs.verify.outputs.tag }}"
+            --protect-tag="$PROTECT_TAG"
         shell: bash

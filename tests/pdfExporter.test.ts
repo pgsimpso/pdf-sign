@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import * as zlib from 'node:zlib';
-import { PDFDocument, PDFName, PDFRawStream, PDFArray, degrees } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFArray, degrees } from 'pdf-lib';
 import { generateSampleContractPdf } from '../src/lib/samplePdfGenerator';
-import { exportSignedPdf } from '../src/lib/pdfExporter';
+import { exportSignedPdf, inspectPdfSecurity } from '../src/lib/pdfExporter';
 import type { PlacedStamp } from '../src/types';
 
 function decodePageContentStream(doc: PDFDocument, pageIndex: number): string {
@@ -149,5 +149,96 @@ describe('exportSignedPdf', () => {
     const s1 = decodePageContentStream(reloaded, 1);
     // Page 1 (page rotation 90° + stamp rotation 10° CW) => 80° CCW in raw PDF => cos(80°)≈0.1736, sin(80°)≈0.9848
     expect(s1).toMatch(/0\.173\d*\s+0\.984\d*\s+-0\.984\d*\s+0\.173\d*\s+0\s+0\s+cm/);
+  });
+
+  it('rejects non-PNG signatureDataUrl values', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const originalBytes = await doc.save();
+
+    await expect(
+      exportSignedPdf(originalBytes, [
+        {
+          id: 'bad-ext',
+          pageIndex: 0,
+          kind: 'signature',
+          rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 },
+          signatureDataUrl: 'https://evil.example/sig.png',
+        },
+      ])
+    ).rejects.toThrow(/Invalid signature image format/);
+
+    await expect(
+      exportSignedPdf(originalBytes, [
+        {
+          id: 'bad-svg',
+          pageIndex: 0,
+          kind: 'signature',
+          rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 },
+          signatureDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+        },
+      ])
+    ).rejects.toThrow(/Invalid signature image format/);
+  });
+
+  it('preserves existing Producer metadata instead of overwriting it', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    doc.setProducer('Original-Producer-XYZ');
+    const originalBytes = await doc.save();
+
+    const signedBytes = await exportSignedPdf(originalBytes, [
+      {
+        id: 'meta-date',
+        pageIndex: 0,
+        kind: 'date',
+        rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.04 },
+        text: '12/18/2026',
+      },
+    ]);
+
+    const reloaded = await PDFDocument.load(signedBytes, { updateMetadata: false });
+    expect(reloaded.getProducer()).toBe('Original-Producer-XYZ');
+  });
+});
+
+describe('inspectPdfSecurity', () => {
+  it('detects normal PDFs, digitally signed PDFs, and encrypted PDFs', async () => {
+    const normalBytes = await generateSampleContractPdf();
+    expect(await inspectPdfSecurity(normalBytes)).toEqual({
+      isEncrypted: false,
+      hasDigitalSignatures: false,
+    });
+
+    // PDF with a /Sig dictionary containing /ByteRange
+    const sigDoc = await PDFDocument.create();
+    sigDoc.addPage([612, 792]);
+    const byteRange = PDFArray.withContext(sigDoc.context);
+    byteRange.push(PDFNumber.of(0));
+    byteRange.push(PDFNumber.of(100));
+    const sigDict = sigDoc.context.obj({
+      Type: PDFName.of('Sig'),
+      ByteRange: byteRange,
+    });
+    sigDoc.context.register(sigDict);
+    const sigBytes = await sigDoc.save();
+    expect(await inspectPdfSecurity(sigBytes)).toEqual({
+      isEncrypted: false,
+      hasDigitalSignatures: true,
+    });
+
+    // PDF with /Encrypt dictionary referenced from trailer
+    const encDoc = await PDFDocument.create();
+    encDoc.addPage([612, 792]);
+    const encDict = encDoc.context.obj({ Filter: PDFName.of('Standard') });
+    const encRef = encDoc.context.register(encDict);
+    encDoc.context.trailerInfo.Encrypt = encRef;
+    const encBytes = await encDoc.save();
+
+    expect(await inspectPdfSecurity(encBytes)).toEqual({
+      isEncrypted: true,
+      hasDigitalSignatures: false,
+    });
+    await expect(exportSignedPdf(encBytes, [])).rejects.toThrow(/encrypted/i);
   });
 });

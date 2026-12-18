@@ -45,7 +45,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: Yellowtab
   uninstallDisplayName: Yellowtab
-  deleteAppDataOnUninstall: false
+  deleteAppDataOnUninstall: true
   runAfterFinish: true
   artifactName: "${productName}-Setup-${version}-win-${arch}.${ext}"
 

@@ -9,6 +9,12 @@ import {
   resolveUpdaterChannelConfig,
   type UpdateChannel,
 } from './releaseTrack';
+import {
+  buildSafeGitHubReleaseUrl,
+  hasConfiguredWindowsPublisher,
+  isAllowedExternalReleaseUrl,
+  validateCustomUpdateUrl,
+} from './security';
 
 export type { UpdateChannel };
 
@@ -78,9 +84,26 @@ function normalizeReleaseNotes(notes: UpdateInfo['releaseNotes']): string | unde
   return undefined;
 }
 
+function hasVerifiedWindowsPublisher(): boolean {
+  try {
+    const appUpdatePath = path.join(process.resourcesPath || '', 'app-update.yml');
+    const content = fs.readFileSync(appUpdatePath, 'utf-8');
+    return hasConfiguredWindowsPublisher(content);
+  } catch {
+    return false;
+  }
+}
+
+function isDevUpdaterEnabled(): boolean {
+  return !app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER === '1';
+}
+
 function supportsInPlaceAutoDownload(): boolean {
-  if (!app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER !== '1') return false;
-  if (process.platform === 'win32') return !process.env.PORTABLE_EXECUTABLE_DIR;
+  const devEnabled = isDevUpdaterEnabled();
+  if (!app.isPackaged && !devEnabled) return false;
+  if (process.platform === 'win32') {
+    return !process.env.PORTABLE_EXECUTABLE_DIR && (hasVerifiedWindowsPublisher() || devEnabled);
+  }
   if (process.platform === 'linux') return Boolean(process.env.APPIMAGE);
   if (process.platform === 'darwin') return true;
   return false;
@@ -127,13 +150,14 @@ export class AppUpdaterController {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.autoRunAppAfterInstall = true;
+    autoUpdater.disableWebInstaller = true;
     this.applyChannelConfig();
 
-    if (process.env.YELLOWTAB_DEV_UPDATER === '1') {
+    if (isDevUpdaterEnabled()) {
       autoUpdater.forceDevUpdateConfig = true;
     }
 
-    const customUrl = process.env.YELLOWTAB_UPDATE_URL?.trim();
+    const customUrl = validateCustomUpdateUrl(process.env.YELLOWTAB_UPDATE_URL, app.isPackaged);
     if (customUrl) {
       autoUpdater.setFeedURL({ provider: 'generic', url: customUrl });
     }
@@ -153,7 +177,7 @@ export class AppUpdaterController {
         isDowngrade: compareSemver(info.version, app.getVersion()) < 0,
         releaseName: info.releaseName || `Yellowtab ${tag}`,
         releaseNotes: normalizeReleaseNotes(info.releaseNotes),
-        releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
+        releaseUrl: buildSafeGitHubReleaseUrl(this.releaseBaseUrl, info.version) ?? this.defaultReleaseUrl(),
         canAutoDownload: supportsInPlaceAutoDownload(),
         percent: undefined,
         error: undefined,
@@ -190,7 +214,7 @@ export class AppUpdaterController {
         latestIsPrerelease: isPrereleaseVersion(info.version),
         isDowngrade: compareSemver(info.version, app.getVersion()) < 0,
         releaseName: info.releaseName || `Yellowtab ${tag}`,
-        releaseUrl: `${this.releaseBaseUrl}/tag/${tag}`,
+        releaseUrl: buildSafeGitHubReleaseUrl(this.releaseBaseUrl, info.version) ?? this.defaultReleaseUrl(),
         percent: 100,
         error: undefined,
       });
@@ -260,7 +284,7 @@ export class AppUpdaterController {
   }
 
   async checkForUpdates(silent = false): Promise<UpdateState> {
-    if (!app.isPackaged && process.env.YELLOWTAB_DEV_UPDATER !== '1') {
+    if (!app.isPackaged && !isDevUpdaterEnabled()) {
       if (!silent) {
         this.updateState({
           phase: 'unsupported',
@@ -333,7 +357,7 @@ export class AppUpdaterController {
   }
 
   async openExternalUrl(url: string): Promise<void> {
-    if (url.startsWith('https://')) {
+    if (isAllowedExternalReleaseUrl(url, this.releaseBaseUrl)) {
       await shell.openExternal(url);
     }
   }
