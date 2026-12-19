@@ -25,11 +25,19 @@ const TONE_UI = {
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss, onRevealFile, onOpenFile }) => {
   if (!toasts.length) return null;
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-md pointer-events-none">
+    <div
+      aria-live="polite"
+      aria-atomic="false"
+      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-md pointer-events-none"
+    >
       {toasts.map((toast) => {
         const { Icon, color } = TONE_UI[toast.tone];
         return (
-          <div key={toast.id} className="pointer-events-auto flex items-start gap-3 rounded-lg bg-slate-900/95 text-white px-4 py-3.5 shadow-floating backdrop-blur">
+          <div
+            key={toast.id}
+            role={toast.tone === 'error' ? 'alert' : 'status'}
+            className="pointer-events-auto flex items-start gap-3 rounded-lg bg-slate-900/95 text-white px-4 py-3.5 shadow-floating backdrop-blur"
+          >
             <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${color}`} />
             <div className="flex-1 min-w-0">
               <div className="text-xs font-semibold leading-snug">{toast.title}</div>

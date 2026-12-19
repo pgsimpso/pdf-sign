@@ -1,46 +1,9 @@
-import type { AppSettings, DesktopApi, LoadedSession, PersistedStore, SessionSaveRequest, SessionSummary } from '../types';
-import {
-  DEFAULT_TEXT_COLOR,
-  FALLBACK_TEXT_SIZE_PT,
-  sanitizeTextColor,
-  sanitizeTextFont,
-  sanitizeTextSizeMode,
-  sanitizeTextSizePt,
-} from '../lib/textStyleUtils';
+import type { DesktopApi, LoadedSession, PersistedStore, SessionSaveRequest, SessionSummary } from '../types';
+import { DEFAULT_SETTINGS, sanitizeAppSettings } from '../../shared/settings';
 
-export const DEFAULT_SETTINGS: AppSettings = {
-  defaultDateFormat: 'MM/DD/YYYY',
-  defaultTextSizeMode: 'auto',
-  defaultTextSizePt: FALLBACK_TEXT_SIZE_PT,
-  defaultTextFont: 'sans',
-  defaultTextColor: DEFAULT_TEXT_COLOR,
-  defaultTextBold: false,
-  defaultTextItalic: false,
-  activeSignatureId: null,
-  activeInitialsId: null,
-  autoCheckUpdates: false,
-  updateChannel: 'stable',
-  saveSessions: true,
-  clearSessionOnExport: true,
-  flattenOnExport: false,
-};
+export { DEFAULT_SETTINGS };
 
-const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
-  defaultDateFormat: raw?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
-  defaultTextSizeMode: sanitizeTextSizeMode(raw?.defaultTextSizeMode),
-  defaultTextSizePt: sanitizeTextSizePt(raw?.defaultTextSizePt, DEFAULT_SETTINGS.defaultTextSizePt),
-  defaultTextFont: sanitizeTextFont(raw?.defaultTextFont),
-  defaultTextColor: sanitizeTextColor(raw?.defaultTextColor),
-  defaultTextBold: typeof raw?.defaultTextBold === 'boolean' ? raw.defaultTextBold : false,
-  defaultTextItalic: typeof raw?.defaultTextItalic === 'boolean' ? raw.defaultTextItalic : false,
-  activeSignatureId: typeof raw?.activeSignatureId === 'string' ? raw.activeSignatureId : null,
-  activeInitialsId: typeof raw?.activeInitialsId === 'string' ? raw.activeInitialsId : null,
-  autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : false,
-  updateChannel: raw?.updateChannel === 'beta' ? 'beta' : 'stable',
-  saveSessions: typeof raw?.saveSessions === 'boolean' ? raw.saveSessions : true,
-  clearSessionOnExport: typeof raw?.clearSessionOnExport === 'boolean' ? raw.clearSessionOnExport : true,
-  flattenOnExport: typeof raw?.flattenOnExport === 'boolean' ? raw.flattenOnExport : false,
-});
+const sanitize = (raw?: Partial<PersistedStore['settings']>) => sanitizeAppSettings(raw);
 
 const sanitizeWebStamps = (stamps: SessionSaveRequest['stamps']): SessionSaveRequest['stamps'] =>
   stamps.map((stamp) => {

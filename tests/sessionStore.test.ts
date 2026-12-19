@@ -54,7 +54,7 @@ describe('SessionStore', () => {
       scrollTop: 420,
       hasUnsavedChanges: true,
       pdfBytes: FAKE_PDF,
-    });
+    } as Parameters<SessionStore['saveSession']>[0] & { sourceFilePath?: string });
 
     // Empty whitespace-only text stamp should not inflate stampCount
     expect(summary1.stampCount).toBe(2);
@@ -66,7 +66,7 @@ describe('SessionStore', () => {
       await fs.readFile(path.join(tmpRoot, 'sess-alpha', 'session.json'), 'utf-8')
     ) as { summary: { sourceFilePath?: string }; assets: Record<string, string>; stamps: Array<{ assetKey?: string; signatureDataUrl?: string }> };
     // Verify sourceFilePath is never persisted or returned
-    expect(summary1.sourceFilePath).toBeUndefined();
+    expect('sourceFilePath' in summary1).toBe(false);
     expect(rawJson.summary.sourceFilePath).toBeUndefined();
     expect(Object.keys(rawJson.assets)).toHaveLength(1);
     expect(rawJson.stamps[0].assetKey).toBe('a0');
@@ -87,7 +87,7 @@ describe('SessionStore', () => {
     });
 
     expect(summary2.createdAt).toBe(summary1.createdAt);
-    expect(summary2.sourceFilePath).toBeUndefined();
+    expect('sourceFilePath' in summary2).toBe(false);
     expect(summary2.stampCount).toBe(1);
     expect(summary2.lastExportedAt).toBe(exportedAt);
     expect(summary2.hasUnsavedChanges).toBe(false);

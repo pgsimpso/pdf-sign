@@ -95,6 +95,8 @@ jobs:
       - if: steps.track.outputs.should_run == 'true'
         run: npm ci
       - if: steps.track.outputs.should_run == 'true'
+        run: npm run lint
+      - if: steps.track.outputs.should_run == 'true'
         run: npm run typecheck
       - if: steps.track.outputs.should_run == 'true'
         run: npm test

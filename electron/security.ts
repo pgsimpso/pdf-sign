@@ -1,13 +1,12 @@
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PRODUCTION_CSP } from '../shared/csp';
 
+export { PRODUCTION_CSP };
 export const MAX_OPEN_PDF_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_SIGNATURE_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_SIGNATURES_COUNT = 50;
 export const MAX_SESSION_JSON_BYTES = 20 * 1024 * 1024; // 20 MB
-
-export const PRODUCTION_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -126,8 +125,13 @@ export function sanitizeSavedFileName(rawName: unknown): string {
   if (typeof rawName !== 'string') return 'signed.pdf';
   const normalized = rawName.replace(/\\/g, '/');
   const base = path.posix.basename(normalized);
-  let cleaned = base
-    .replace(/[\x00-\x1f\x7f]/g, '')
+  const withoutControls = Array.from(base)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join('');
+  let cleaned = withoutControls
     .replace(/[<>:"/\\|?*]/g, '')
     .replace(/^[.\s]+|[.\s]+$/g, '');
 

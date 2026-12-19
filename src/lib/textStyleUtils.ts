@@ -1,10 +1,26 @@
 import type { NormalizedRect, PdfPageInfo, PlacedStamp, TextFontFamily, TextSizeMode } from '../types';
+import {
+  DEFAULT_TEXT_COLOR,
+  FALLBACK_TEXT_SIZE_PT,
+  MAX_TEXT_SIZE_PT,
+  MIN_TEXT_SIZE_PT,
+  sanitizeTextColor,
+  sanitizeTextFont,
+  sanitizeTextSizeMode,
+  sanitizeTextSizePt,
+} from '../../shared/settings';
 import { clamp } from './mathUtils';
 
-export const MIN_TEXT_SIZE_PT = 6;
-export const MAX_TEXT_SIZE_PT = 96;
-export const FALLBACK_TEXT_SIZE_PT = 14;
-export const DEFAULT_TEXT_COLOR = '#172542';
+export {
+  DEFAULT_TEXT_COLOR,
+  FALLBACK_TEXT_SIZE_PT,
+  MAX_TEXT_SIZE_PT,
+  MIN_TEXT_SIZE_PT,
+  sanitizeTextColor,
+  sanitizeTextFont,
+  sanitizeTextSizeMode,
+  sanitizeTextSizePt,
+};
 export const STANDARD_PAGE_HEIGHT_PT = 792;
 
 export const TEXT_SIZE_PRESETS = [10, 12, 14, 16, 18, 24, 32, 48] as const;
@@ -31,23 +47,6 @@ export interface TextStyleDefaults {
   color: string;
   bold: boolean;
   italic: boolean;
-}
-
-export function sanitizeTextSizePt(value: unknown, fallback = FALLBACK_TEXT_SIZE_PT): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.round(clamp(value, MIN_TEXT_SIZE_PT, MAX_TEXT_SIZE_PT));
-}
-
-export function sanitizeTextSizeMode(value: unknown): TextSizeMode {
-  return value === 'fixed' ? 'fixed' : 'auto';
-}
-
-export function sanitizeTextFont(value: unknown): TextFontFamily {
-  return value === 'serif' || value === 'mono' ? value : 'sans';
-}
-
-export function sanitizeTextColor(value: unknown): string {
-  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : DEFAULT_TEXT_COLOR;
 }
 
 export function getCssFontFamily(font?: TextFontFamily): string {

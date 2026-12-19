@@ -1,8 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
 import type * as pdfjsLib from 'pdfjs-dist';
 import { PanelLeftClose, PanelLeftOpen, Trash2, X } from 'lucide-react';
 import type { PdfPageInfo, PlacedStamp, SessionSaveStatus } from '../types';
+import { handleKeyboardActivate } from '../lib/platform';
+import { usePdfPageCanvas } from '../hooks/usePdfPageCanvas';
 import { PageOverlay, type PageOverlayProps, type PlacementTool } from './PageOverlay';
+
+const EMPTY_STAMPS: PlacedStamp[] = [];
 
 type SharedOverlayProps = Omit<PageOverlayProps, 'pageIndex' | 'pageInfo' | 'pageWidthPx' | 'pageHeightPx'>;
 
@@ -28,61 +32,13 @@ const PdfPageView: React.FC<
     zoom: number;
     scrollRootRef: React.RefObject<HTMLDivElement>;
   }
-> = ({ doc, pageInfo, totalPages, zoom, scrollRootRef, ...overlay }) => {
+> = memo(({ doc, pageInfo, totalPages, zoom, scrollRootRef, ...overlay }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const eagerRender = totalPages <= 4 || pageInfo.pageIndex < 2;
-  const [inView, setInView] = useState(eagerRender);
   const cssW = Math.round(pageInfo.width * zoom);
   const cssH = Math.round(pageInfo.height * zoom);
 
-  useEffect(() => {
-    if (totalPages <= 4 || typeof IntersectionObserver === 'undefined') {
-      setInView(true);
-      return;
-    }
-    const el = wrapperRef.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]) setInView(entries[0].isIntersecting);
-      },
-      { root: scrollRootRef.current, rootMargin: '900px 0px' }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [totalPages, scrollRootRef, pageInfo.pageIndex]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!inView) {
-      if (canvas && totalPages > 4) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-      return;
-    }
-    let cancelled = false;
-    let task: pdfjsLib.RenderTask | null = null;
-    (async () => {
-      if (!canvas) return;
-      const page = await doc.getPage(pageInfo.pageIndex + 1);
-      if (cancelled) return;
-      const vp = page.getViewport({ scale: zoom * Math.min(window.devicePixelRatio || 1, 2) });
-      canvas.width = Math.max(1, Math.round(vp.width));
-      canvas.height = Math.max(1, Math.round(vp.height));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      task = page.render({ canvasContext: ctx, viewport: vp });
-      try { await task.promise; } catch {}
-    })();
-    return () => {
-      cancelled = true;
-      try { task?.cancel(); } catch {}
-    };
-  }, [doc, pageInfo.pageIndex, zoom, inView, totalPages]);
+  usePdfPageCanvas(doc, pageInfo.pageIndex, zoom, totalPages, scrollRootRef, wrapperRef, canvasRef);
 
   return (
     <div
@@ -98,7 +54,7 @@ const PdfPageView: React.FC<
       </div>
     </div>
   );
-};
+});
 
 interface PdfWorkspaceProps extends SharedOverlayProps {
   doc: pdfjsLib.PDFDocumentProxy;
@@ -113,31 +69,38 @@ interface PdfWorkspaceProps extends SharedOverlayProps {
   scrollContainerRef: React.RefObject<HTMLDivElement>;
 }
 
-const onActivate = (fn: () => void) => (e: React.KeyboardEvent) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    fn();
-  }
-};
-
 export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
   doc, pages, zoom, saveStatus, lastSavedAt, lastExportedAt, hasUnsavedChanges, onJumpToStamp, onCancelTool, scrollContainerRef, ...overlay
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  const sortedStamps = [...overlay.stamps].sort((a, b) =>
-    a.pageIndex !== b.pageIndex
-      ? a.pageIndex - b.pageIndex
-      : a.rect.y !== b.rect.y
-        ? a.rect.y - b.rect.y
-        : a.rect.x - b.rect.x
+  const sortedStamps = useMemo(
+    () =>
+      [...overlay.stamps].sort((a, b) =>
+        a.pageIndex !== b.pageIndex
+          ? a.pageIndex - b.pageIndex
+          : a.rect.y !== b.rect.y
+            ? a.rect.y - b.rect.y
+            : a.rect.x - b.rect.x
+      ),
+    [overlay.stamps]
   );
+
+  const stampsByPage = useMemo(() => {
+    const map = new Map<number, PlacedStamp[]>();
+    for (const stamp of overlay.stamps) {
+      const bucket = map.get(stamp.pageIndex);
+      if (bucket) bucket.push(stamp);
+      else map.set(stamp.pageIndex, [stamp]);
+    }
+    return map;
+  }, [overlay.stamps]);
 
   const scrollToPage = (idx: number) =>
     scrollContainerRef.current?.querySelector(`[data-page-index="${idx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden bg-[#eaedf2] relative">
+    <div className="flex-1 flex min-h-0 overflow-hidden bg-[#eaedf2] relative isolate z-0">
       {sidebarOpen && (
         <aside className="w-64 shrink-0 bg-[#fafaf9] flex flex-col min-h-0 z-20">
           <div className="flex-1 overflow-y-auto px-5 py-6 space-y-8">
@@ -175,7 +138,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
                         key={stamp.id}
                         tabIndex={0}
                         onClick={() => onJumpToStamp(stamp)}
-                        onKeyDown={onActivate(() => onJumpToStamp(stamp))}
+                        onKeyDown={(e) => handleKeyboardActivate(e, () => onJumpToStamp(stamp))}
                         className={`group w-full text-left px-2.5 py-1.5 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition flex items-center gap-2.5 ${
                           isSelected ? 'bg-blue-100/80' : 'hover:bg-slate-200/55'
                         }`}
@@ -192,7 +155,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
                           onClick={(e) => { e.stopPropagation(); overlay.onDeleteStamp(stamp.id); }}
                           title="Remove item"
                           aria-label="Remove item"
-                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-600 transition shrink-0"
+                          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-600 transition shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -210,13 +173,13 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               </div>
               <ul role="list" className="space-y-0.5 -mx-2">
                 {pages.map((p) => {
-                  const pageStampCount = overlay.stamps.filter((s) => s.pageIndex === p.pageIndex).length;
+                  const pageStampCount = stampsByPage.get(p.pageIndex)?.length ?? 0;
                   return (
                     <li
                       key={p.pageIndex}
                       tabIndex={0}
                       onClick={() => scrollToPage(p.pageIndex)}
-                      onKeyDown={onActivate(() => scrollToPage(p.pageIndex))}
+                      onKeyDown={(e) => handleKeyboardActivate(e, () => scrollToPage(p.pageIndex))}
                       className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-slate-200/55 outline-none focus-visible:ring-2 focus-visible:ring-amber-400 text-[13px] text-slate-700 transition"
                     >
                       <span className="font-medium">Page {p.pageIndex + 1}</span>
@@ -306,7 +269,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               zoom={zoom}
               scrollRootRef={scrollContainerRef}
               {...overlay}
-              stamps={overlay.stamps.filter((s) => s.pageIndex === pageInfo.pageIndex)}
+              stamps={stampsByPage.get(pageInfo.pageIndex) ?? EMPTY_STAMPS}
             />
           ))}
         </div>

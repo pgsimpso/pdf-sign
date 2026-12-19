@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+e2e-artifacts/
 *.log
 .DS_Store
 Thumbs.db

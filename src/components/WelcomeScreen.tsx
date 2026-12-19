@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { FileUp, FileText, History, Trash2, Loader2 } from 'lucide-react';
 import type { SessionSummary } from '../types';
 import { formatSessionMeta } from '../lib/sessionUtils';
+import { handleKeyboardActivate } from '../lib/platform';
+import { useMinuteClock } from '../hooks/useMinuteClock';
 
 interface WelcomeScreenProps {
   sessions: SessionSummary[];
@@ -13,13 +15,6 @@ interface WelcomeScreenProps {
   onClearSessions: () => void;
 }
 
-const onActivate = (fn: () => void) => (e: React.KeyboardEvent) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    fn();
-  }
-};
-
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   sessions,
   resumingSessionId,
@@ -30,14 +25,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onClearSessions,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (sessions.length === 0) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(id);
-  }, [sessions.length]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const nowMs = useMinuteClock(sessions.length > 0);
 
   const hasSessions = sessions.length > 0;
 
@@ -73,13 +62,35 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">Recent</h2>
               </div>
               {sessions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={onClearSessions}
-                  className="text-xs font-medium text-slate-400 hover:text-slate-700 transition"
-                >
-                  Clear
-                </button>
+                confirmClear ? (
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="text-xs font-medium text-slate-400 hover:text-slate-700 transition"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClear(false);
+                        onClearSessions();
+                      }}
+                      className="text-xs font-semibold text-rose-600 hover:text-rose-700 transition"
+                    >
+                      Confirm
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="text-xs font-medium text-slate-400 hover:text-slate-700 transition"
+                  >
+                    Clear
+                  </button>
+                )
               )}
             </div>
 
@@ -94,7 +105,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     key={session.id}
                     tabIndex={0}
                     onClick={() => { if (!resumingSessionId) onResumeSession(session.id); }}
-                    onKeyDown={onActivate(() => { if (!resumingSessionId) onResumeSession(session.id); })}
+                    onKeyDown={(e) => handleKeyboardActivate(e, () => { if (!resumingSessionId) onResumeSession(session.id); })}
                     className={`group flex items-center gap-3 rounded-lg px-3.5 py-2.5 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition ${
                       isLatest
                         ? 'bg-white ring-1 ring-slate-200/90 shadow-sm hover:ring-amber-300'

@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, Check, RotateCw, Minus, Plus } from 'lucide-react';
 import type { DateFormatOption, NormalizedRect, PdfPageInfo, PlacedStamp, TextFontFamily } from '../types';
 import { formatDate, getTodayFormatted } from '../lib/dateUtils';
 import { clamp } from '../lib/mathUtils';
+import { wrapAngle } from '../lib/platform';
+import { computeMovedRect, computeResizedRect, computeRotatedAngle } from '../lib/stampTransform';
 import {
   OBJECT_SIZE_OPTIONS,
   TEXT_COLOR_PRESETS,
@@ -35,12 +37,6 @@ export interface PageOverlayProps {
 
 const QUICK_DATE_FORMATS: DateFormatOption[] = ['MM/DD/YYYY', 'YYYY-MM-DD', 'MMM D, YYYY', 'DD/MM/YYYY'];
 
-const wrapAngle = (deg: number) => {
-  let a = (((deg + 180) % 360) + 360) % 360 - 180;
-  if (a === -180) a = 180;
-  return a;
-};
-
 const formatAngle = (deg: number) => {
   const clean = Math.abs(deg) < 0.05 ? 0 : Number(deg.toFixed(1));
   return `${clean}°`;
@@ -58,19 +54,31 @@ type DragState =
   | {
       id: string;
       mode: 'move' | 'resize';
+      pointerId: number;
       startX: number;
       startY: number;
       orig: NormalizedRect;
       origRotation: number;
+      moved: boolean;
+      latestRect: NormalizedRect;
     }
   | {
       id: string;
       mode: 'rotate';
+      pointerId: number;
       centerX: number;
       centerY: number;
       startPointerAngle: number;
       origRotation: number;
+      moved: boolean;
+      latestRotation: number;
     };
+
+interface DragPreview {
+  id: string;
+  rect?: NormalizedRect;
+  rotation?: number;
+}
 
 let measureCanvasCtx: CanvasRenderingContext2D | null | undefined;
 
@@ -104,119 +112,111 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const dragRef = useRef<DragState | null>(null);
-  const suppressClickRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
+  const textEditRecordedRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const d = dragRef.current;
-      if (!d || pageWidthPx <= 0 || pageHeightPx <= 0) return;
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId || pageWidthPx <= 0 || pageHeightPx <= 0) return;
 
+    if (d.mode === 'rotate') {
+      const curAngle = (Math.atan2(e.clientY - d.centerY, e.clientX - d.centerX) * 180) / Math.PI;
+      const snapped = computeRotatedAngle(d.origRotation, d.startPointerAngle, curAngle, e.shiftKey);
+      if (snapped !== d.origRotation) {
+        d.moved = true;
+        suppressNextClickRef.current = true;
+      }
+      d.latestRotation = snapped;
+      setDragPreview({ id: d.id, rotation: snapped });
+      return;
+    }
+
+    const dxPx = e.clientX - d.startX;
+    const dyPx = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dxPx, dyPx) > 3) {
+      d.moved = true;
+      suppressNextClickRef.current = true;
+    }
+    if (!d.moved) return;
+
+    const rect =
+      d.mode === 'move'
+        ? computeMovedRect(d.orig, dxPx, dyPx, pageWidthPx, pageHeightPx)
+        : computeResizedRect(d.orig, d.origRotation, dxPx, dyPx, pageWidthPx, pageHeightPx);
+    d.latestRect = rect;
+    setDragPreview({ id: d.id, rect });
+  };
+
+  const finishPointerDrag = (e: React.PointerEvent, commit: boolean) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragRef.current = null;
+    setRotatingId(null);
+    setDragPreview(null);
+
+    if (commit && d.moved) {
+      onBeginTransform?.();
       if (d.mode === 'rotate') {
-        suppressClickRef.current = true;
-        const curAngle = (Math.atan2(e.clientY - d.centerY, e.clientX - d.centerX) * 180) / Math.PI;
-        const wrapped = wrapAngle(d.origRotation + (curAngle - d.startPointerAngle));
-        const snapped = e.shiftKey
-          ? wrapAngle(Math.round(wrapped / 15) * 15)
-          : Math.abs(wrapped) < 0.35
-            ? 0
-            : Number(wrapped.toFixed(1));
-        onUpdateStamp(d.id, { rotation: snapped });
-        return;
+        onUpdateStamp(d.id, { rotation: d.latestRotation });
+      } else {
+        onUpdateStamp(d.id, { rect: d.latestRect });
       }
-
-      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 3) {
-        suppressClickRef.current = true;
-      }
-
-      if (d.mode === 'move') {
-        const dx = (e.clientX - d.startX) / pageWidthPx;
-        const dy = (e.clientY - d.startY) / pageHeightPx;
-        const rect: NormalizedRect = {
-          ...d.orig,
-          x: clamp(d.orig.x + dx, 0, 1 - d.orig.width),
-          y: clamp(d.orig.y + dy, 0, 1 - d.orig.height),
-        };
-        onUpdateStamp(d.id, { rect });
-        return;
-      }
-
-      // Rotated resize: project pointer delta onto the rotated box's local axes while keeping top-left anchored
-      const dxPx = e.clientX - d.startX;
-      const dyPx = e.clientY - d.startY;
-      const rad = (d.origRotation * Math.PI) / 180;
-      const cosA = Math.cos(rad), sinA = Math.sin(rad);
-      const localDxPx = dxPx * cosA + dyPx * sinA;
-      const localDyPx = -dxPx * sinA + dyPx * cosA;
-      const origWPx = d.orig.width * pageWidthPx;
-      const origHPx = d.orig.height * pageHeightPx;
-      const newWPx = clamp(origWPx + localDxPx, 0.028 * pageWidthPx, pageWidthPx);
-      const newHPx = clamp(origHPx + localDyPx, 0.016 * pageHeightPx, pageHeightPx);
-      const dW = newWPx - origWPx;
-      const dH = newHPx - origHPx;
-      const dCxPx = dW * 0.5 * cosA - dH * 0.5 * sinA;
-      const dCyPx = dW * 0.5 * sinA + dH * 0.5 * cosA;
-      const origCxPx = (d.orig.x + d.orig.width * 0.5) * pageWidthPx;
-      const origCyPx = (d.orig.y + d.orig.height * 0.5) * pageHeightPx;
-      const width = newWPx / pageWidthPx;
-      const height = newHPx / pageHeightPx;
-      const rect: NormalizedRect = {
-        x: clamp((origCxPx + dCxPx - newWPx * 0.5) / pageWidthPx, 0, Math.max(0, 1 - width)),
-        y: clamp((origCyPx + dCyPx - newHPx * 0.5) / pageHeightPx, 0, Math.max(0, 1 - height)),
-        width,
-        height,
-      };
-      onUpdateStamp(d.id, { rect });
-    };
-
-    const onUp = () => {
-      if (suppressClickRef.current) {
-        window.setTimeout(() => { suppressClickRef.current = false; }, 120);
-      }
-      dragRef.current = null;
-      setRotatingId(null);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [pageWidthPx, pageHeightPx, onUpdateStamp]);
+    }
+  };
 
   const startDrag = (e: React.PointerEvent, stamp: PlacedStamp, mode: 'move' | 'resize') => {
+    if (e.button !== 0) return;
     e.stopPropagation();
+    suppressNextClickRef.current = false;
     onSelectStamp(stamp.id);
-    onBeginTransform?.();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     dragRef.current = {
       id: stamp.id,
       mode,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       orig: { ...stamp.rect },
       origRotation: stamp.rotation ?? 0,
+      moved: false,
+      latestRect: { ...stamp.rect },
     };
   };
 
   const startRotate = (e: React.PointerEvent, stamp: PlacedStamp) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     const bounds = containerRef.current?.getBoundingClientRect();
     if (!bounds) return;
+    suppressNextClickRef.current = false;
     onSelectStamp(stamp.id);
-    onBeginTransform?.();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     const centerX = bounds.left + (stamp.rect.x + stamp.rect.width * 0.5) * bounds.width;
     const centerY = bounds.top + (stamp.rect.y + stamp.rect.height * 0.5) * bounds.height;
     const startPointerAngle = (Math.atan2(e.clientY - centerY, e.clientX - centerX) * 180) / Math.PI;
     setRotatingId(stamp.id);
-    dragRef.current = { id: stamp.id, mode: 'rotate', centerX, centerY, startPointerAngle, origRotation: stamp.rotation ?? 0 };
+    dragRef.current = {
+      id: stamp.id,
+      mode: 'rotate',
+      pointerId: e.pointerId,
+      centerX,
+      centerY,
+      startPointerAngle,
+      origRotation: stamp.rotation ?? 0,
+      moved: false,
+      latestRotation: stamp.rotation ?? 0,
+    };
   };
 
   const nudgeStampRotation = (stamp: PlacedStamp, delta: number) => {
     onBeginTransform?.();
-    const next = wrapAngle((stamp.rotation ?? 0) + delta);
-    onUpdateStamp(stamp.id, { rotation: Math.abs(next) < 0.05 ? 0 : Number(next.toFixed(1)) });
+    onUpdateStamp(stamp.id, { rotation: wrapAngle((stamp.rotation ?? 0) + delta) });
   };
 
   const resetRotation = (stampId: string) => {
@@ -235,6 +235,10 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
   };
 
   const updateStampText = (stamp: PlacedStamp, nextText: string, fontSizePx: number) => {
+    if (textEditRecordedRef.current !== stamp.id) {
+      textEditRecordedRef.current = stamp.id;
+      onBeginTransform?.();
+    }
     const patch: Partial<PlacedStamp> = { text: nextText };
     if (stamp.kind === 'text' && pageWidthPx > 0 && nextText.length > 0) {
       const textWidthPx = measureTextWidthPx(nextText, fontSizePx, stamp.fontFamily, stamp.fontBold, stamp.fontItalic);
@@ -262,9 +266,7 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
     const activeFont = stamp.fontFamily ?? 'sans';
     const activeColor = (stamp.fontColor || '#172542').toLowerCase();
     const refocusEditor = () => {
-      if (isEditing) {
-        window.requestAnimationFrame(() => editInputRef.current?.focus());
-      }
+      if (isEditing) editInputRef.current?.focus();
     };
 
     return (
@@ -381,6 +383,7 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
       ref={containerRef}
       onClick={(e) => {
         if (e.target !== containerRef.current) return;
+        textEditRecordedRef.current = null;
         if (editingStampId) {
           onEditStamp(null);
           onSelectStamp(null);
@@ -396,11 +399,13 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
       className={`absolute inset-0 select-none ${tool !== 'select' ? 'cursor-crosshair' : ''}`}
     >
       {stamps.map((stamp) => {
+        const preview = dragPreview?.id === stamp.id ? dragPreview : null;
+        const activeRect = preview?.rect ?? stamp.rect;
+        const rot = preview?.rotation ?? stamp.rotation ?? 0;
         const isSelected = stamp.id === selectedStampId;
         const isEditing = stamp.id === editingStampId;
         const isRotating = stamp.id === rotatingId;
         const isTextLike = stamp.kind === 'date' || stamp.kind === 'text';
-        const rot = stamp.rotation ?? 0;
         const fontSizePx = Math.max(6, Math.round((stamp.fontSizeRatio ?? 0.0145) * pageHeightPx));
         const currentPt = isTextLike ? fontSizeRatioToPt(stamp.fontSizeRatio, pageInfo) : 14;
         const textStyle: React.CSSProperties = {
@@ -410,9 +415,9 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
           fontWeight: stamp.fontBold ? 700 : 400,
           fontStyle: stamp.fontItalic ? 'italic' : 'normal',
         };
-        const showEditBarAbove = (stamp.kind === 'date' && isEditing) || stamp.rect.y + stamp.rect.height > 0.88;
+        const showEditBarAbove = (stamp.kind === 'date' && isEditing) || activeRect.y + activeRect.height > 0.88;
         const barAnchorClass =
-          stamp.rect.x < 0.18 ? 'left-0' : stamp.rect.x + stamp.rect.width > 0.82 ? 'right-0' : 'left-1/2';
+          activeRect.x < 0.18 ? 'left-0' : activeRect.x + activeRect.width > 0.82 ? 'right-0' : 'left-1/2';
         const barTransform =
           barAnchorClass === 'left-1/2'
             ? `translateX(-50%) rotate(${-rot}deg)`
@@ -422,15 +427,33 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
           <div
             key={stamp.id}
             data-stamp-id={stamp.id}
-            style={boxStyle(stamp.rect, rot)}
+            tabIndex={isEditing ? -1 : 0}
+            style={boxStyle(activeRect, rot)}
             onClick={(e) => {
               e.stopPropagation();
-              if (suppressClickRef.current) return;
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
               onSelectStamp(stamp.id);
-              if (isTextLike) onEditStamp(stamp.id);
+              if (isTextLike) {
+                textEditRecordedRef.current = null;
+                onEditStamp(stamp.id);
+              }
             }}
             onPointerDown={(e) => { if (!isEditing) startDrag(e, stamp, 'move'); }}
-            className={`absolute z-30 group rounded transition-shadow ${
+            onPointerMove={handlePointerMove}
+            onPointerUp={(e) => finishPointerDrag(e, true)}
+            onPointerCancel={(e) => finishPointerDrag(e, false)}
+            onKeyDown={(e) => {
+              if (isEditing) return;
+              if (e.key === 'Enter' && isTextLike) {
+                e.preventDefault();
+                textEditRecordedRef.current = null;
+                onEditStamp(stamp.id);
+              }
+            }}
+            className={`absolute z-30 group rounded outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-shadow ${
               isSelected || isEditing || isRotating
                 ? 'ring-1 ring-blue-500/85 bg-blue-50/15'
                 : 'hover:ring-1 hover:ring-blue-400/60 hover:bg-blue-50/10'
@@ -453,12 +476,17 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                       placeholder={stamp.kind === 'date' ? 'Date' : 'Text'}
                       value={stamp.text ?? ''}
                       onChange={(e) => updateStampText(stamp, e.target.value, fontSizePx)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') onEditStamp(null); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          textEditRecordedRef.current = null;
+                          onEditStamp(null);
+                        }
+                      }}
                       style={textStyle}
                       className="w-full bg-white/95 rounded px-1 py-0 ring-1 ring-blue-500 outline-none leading-tight shadow-sm"
                     />
                     {stamp.kind === 'date' && (
-                      <div className={`absolute top-full mt-1.5 z-50 w-56 rounded-lg bg-slate-900 text-white p-3 shadow-floating ${stamp.rect.x > 0.52 ? 'right-0' : 'left-0'}`}>
+                      <div className={`absolute top-full mt-1.5 z-50 w-56 rounded-lg bg-slate-900 text-white p-3 shadow-floating ${activeRect.x > 0.52 ? 'right-0' : 'left-0'}`}>
                         <div className="flex items-center justify-between mb-2">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Date</span>
                           <button type="button" onClick={() => onEditStamp(null)} className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:text-emerald-300">
@@ -467,9 +495,11 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                         </div>
                         <input
                           type="date"
+                          aria-label="Pick date"
                           onChange={(e) => {
                             if (!e.target.value) return;
                             const [yy, mm, dd] = e.target.value.split('-').map(Number);
+                            onBeginTransform?.();
                             onUpdateStamp(stamp.id, { text: formatDate(new Date(yy, mm - 1, dd), defaultDateFormat) });
                           }}
                           className="w-full mb-2.5 px-2 py-1 text-xs rounded bg-slate-800 text-white outline-none focus:ring-1 focus:ring-amber-400"
@@ -489,7 +519,10 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                               <button
                                 key={fmt}
                                 type="button"
-                                onClick={() => onUpdateStamp(stamp.id, { text: label })}
+                                onClick={() => {
+                                  onBeginTransform?.();
+                                  onUpdateStamp(stamp.id, { text: label });
+                                }}
                                 title={fmt}
                                 className={`text-left px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition truncate ${
                                   options.length === 3 && idx === 2 ? 'col-span-2' : ''
@@ -543,6 +576,9 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                   <button
                     type="button"
                     onPointerDown={(e) => startRotate(e, stamp)}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={(e) => finishPointerDrag(e, true)}
+                    onPointerCancel={(e) => finishPointerDrag(e, false)}
                     onDoubleClick={(e) => { e.stopPropagation(); resetRotation(stamp.id); }}
                     onClick={(e) => e.stopPropagation()}
                     title="Rotate (Shift: 15°, double-click: reset)"
@@ -569,6 +605,9 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
 
                 <div
                   onPointerDown={(e) => startDrag(e, stamp, 'resize')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={(e) => finishPointerDrag(e, true)}
+                  onPointerCancel={(e) => finishPointerDrag(e, false)}
                   title="Resize"
                   className={`absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-blue-600 cursor-nwse-resize shadow transition z-40 ${
                     isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -580,7 +619,7 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => e.stopPropagation()}
                     style={{ transform: barTransform }}
-                    className={`absolute ${stamp.rect.y + stamp.rect.height > 0.88 ? '-top-11' : '-bottom-9'} ${barAnchorClass} z-50 inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap`}
+                    className={`absolute ${activeRect.y + activeRect.height > 0.88 ? '-top-11' : '-bottom-9'} ${barAnchorClass} z-50 inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap`}
                   >
                     {isTextLike && (
                       <>

@@ -29,7 +29,12 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   }
 
   return (
-    <div className="shrink-0 bg-[#1B2A4A] border-t border-white/10 text-white px-5 py-2 flex items-center justify-between gap-4 z-20">
+    <div
+      role="region"
+      aria-label="App updates"
+      aria-live="polite"
+      className="shrink-0 bg-[#1B2A4A] border-t border-white/10 text-white px-5 py-2 flex items-center justify-between gap-4 z-20"
+    >
       <div className="flex items-center gap-3 min-w-0 text-xs">
         {phase === 'downloading' ? (
           <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />

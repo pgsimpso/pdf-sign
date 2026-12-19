@@ -2,12 +2,13 @@ import { app, BrowserWindow, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater';
+import type { UpdateChannel, UpdatePhase, UpdateState } from '../shared/types';
+import { resolveAppRoot } from './paths';
 import {
   compareSemver,
   isPrereleaseVersion,
   normalizeUpdateChannel,
   resolveUpdaterChannelConfig,
-  type UpdateChannel,
 } from './releaseTrack';
 import {
   buildSafeGitHubReleaseUrl,
@@ -15,42 +16,13 @@ import {
   validateCustomUpdateUrl,
 } from './security';
 
-export type { UpdateChannel };
-
-export type UpdatePhase =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error'
-  | 'unsupported';
-
-export interface UpdateState {
-  phase: UpdatePhase;
-  channel: UpdateChannel;
-  currentVersion: string;
-  currentIsPrerelease: boolean;
-  latestVersion?: string;
-  latestIsPrerelease?: boolean;
-  isDowngrade?: boolean;
-  releaseName?: string;
-  releaseNotes?: string;
-  releaseUrl?: string;
-  percent?: number;
-  transferredBytes?: number;
-  totalBytes?: number;
-  canAutoDownload: boolean;
-  error?: string;
-  lastCheckedAt?: string;
-}
+export type { UpdateChannel, UpdatePhase, UpdateState };
 
 const DEFAULT_REPO_URL = 'https://github.com/pgsimpso/pdf-sign';
 
 function readConfiguredReleaseBaseUrl(): string {
   try {
-    const pkgPath = path.join(__dirname, '..', 'package.json');
+    const pkgPath = path.join(resolveAppRoot(__dirname), 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as {
       repository?: string | { url?: string };
       homepage?: string;

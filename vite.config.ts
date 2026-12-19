@@ -1,9 +1,12 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'node:path';
+import { PRODUCTION_CSP } from './shared/csp';
 
-const PRODUCTION_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')) as {
+  version?: string;
+};
 
 function injectProductionCsp(isBuild: boolean): Plugin {
   return {
@@ -20,6 +23,9 @@ function injectProductionCsp(isBuild: boolean): Plugin {
 
 export default defineConfig(({ command }) => ({
   plugins: [react(), injectProductionCsp(command === 'build')],
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version ?? '0.0.0'),
+  },
   base: './',
   resolve: {
     alias: {

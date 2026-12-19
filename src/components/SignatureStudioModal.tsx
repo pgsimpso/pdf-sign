@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { X, Upload, Trash2, Check, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import type { AssetKind, InkColorPreset, SignatureAsset } from '../types';
+import { handleKeyboardActivate, PASTE_SHORTCUT } from '../lib/platform';
 import {
   deriveSignatureLabelFromFileName,
   extractSignatureFromDataUrl,
@@ -8,6 +9,9 @@ import {
   isImageFile,
   readFileAsDataUrl,
 } from '../lib/signatureExtractor';
+import { useDebouncedAsync } from '../hooks/useDebouncedAsync';
+import { useWindowEvent } from '../hooks/useWindowEvent';
+import { DRAW_INK_HEX, InkSwatchPicker } from './InkSwatchPicker';
 
 interface SignatureStudioModalProps {
   signatures: SignatureAsset[];
@@ -22,26 +26,12 @@ interface SignatureStudioModalProps {
 
 type InitialsFontStyle = 'script' | 'serif' | 'clean';
 
-const DRAW_INK_OPTIONS: Array<{ id: Exclude<InkColorPreset, 'original'>; label: string; hex: string }> = [
-  { id: 'navy', label: 'Navy', hex: '#142454' },
-  { id: 'black', label: 'Black', hex: '#0f172a' },
-  { id: 'blue', label: 'Blue', hex: '#183ea8' },
-];
-const DRAW_HEX: Record<Exclude<InkColorPreset, 'original'>, string> = {
-  black: '#0f172a',
-  blue: '#183ea8',
-  navy: '#142454',
-};
 const FONT_STYLES: Array<{ id: InitialsFontStyle; label: string; cssFont: string }> = [
   { id: 'script', label: 'Script', cssFont: 'italic 700 132px "Segoe Script", "Bradley Hand", "Brush Script MT", Georgia, cursive' },
   { id: 'serif', label: 'Serif', cssFont: 'italic 600 138px Georgia, "Times New Roman", serif' },
   { id: 'clean', label: 'Clean', cssFont: '600 132px "Segoe UI", Helvetica, Arial, sans-serif' },
 ];
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color']);
-const PASTE_SHORTCUT =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
-    ? '⌘V'
-    : 'Ctrl+V';
 
 function isTextInputElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -67,7 +57,7 @@ function renderTypedInitialsPng(
   const preset = FONT_STYLES.find((f) => f.id === style) ?? FONT_STYLES[0];
   ctx.clearRect(0, 0, c.width, c.height);
   ctx.font = preset.cssFont;
-  ctx.fillStyle = DRAW_HEX[ink];
+  ctx.fillStyle = DRAW_INK_HEX[ink];
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(clean, c.width / 2, c.height / 2 + 4);
@@ -110,12 +100,10 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
   const [typedText, setTypedText] = useState('AB');
   const [typedStyle, setTypedStyle] = useState<InitialsFontStyle>('script');
   const [rawImageUrl, setRawImageUrl] = useState<string | null>(null);
-  const [extracted, setExtracted] = useState<{ url: string; w: number; h: number } | null>(null);
   const [sensitivity, setSensitivity] = useState(0.55);
   const [strokeWeight, setStrokeWeight] = useState(0.58);
   const [inkColor, setInkColor] = useState<InkColorPreset>('original');
-  const [isExtracting, setIsExtracting] = useState(false);
-  const [extractError, setExtractError] = useState<string | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [hasDrawn, setHasDrawn] = useState(false);
   const [drawInk, setDrawInk] = useState<Exclude<InkColorPreset, 'original'>>('navy');
@@ -125,73 +113,71 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
 
   const filteredSaved = signatures.filter((s) => (s.assetKind ?? 'signature') === assetKind);
   const currentActiveId = assetKind === 'initials' ? activeInitialsId : activeSignatureId;
-  const typedPreview = assetKind === 'initials' && tab === 'type' ? renderTypedInitialsPng(typedText, drawInk, typedStyle) : null;
+
+  const typedPreview = useMemo(
+    () => (assetKind === 'initials' && tab === 'type' ? renderTypedInitialsPng(typedText, drawInk, typedStyle) : null),
+    [assetKind, tab, typedText, drawInk, typedStyle]
+  );
+
+  const extractionKey = rawImageUrl ? `${rawImageUrl.length}:${rawImageUrl.slice(0, 64)}:${sensitivity}:${strokeWeight}:${inkColor}` : null;
+  const {
+    data: extracted,
+    isLoading: isExtracting,
+    error: extractionError,
+  } = useDebouncedAsync(
+    extractionKey,
+    async () => {
+      const res = await extractSignatureFromDataUrl(rawImageUrl!, {
+        sensitivity,
+        strokeWeight,
+        inkColor,
+        autoCrop: true,
+      });
+      return { url: res.dataUrl, w: res.width, h: res.height };
+    },
+    60
+  );
+  const extractError = inputError ?? extractionError;
 
   const switchMode = (nextKind: AssetKind) => {
     setAssetKind(nextKind);
     setRawImageUrl(null);
-    setExtracted(null);
     setHasDrawn(false);
-    setExtractError(null);
+    setInputError(null);
     setSigName(nextKind === 'initials' ? 'My Initials' : 'My Signature');
     setTab(nextKind === 'initials' ? 'type' : 'extract');
   };
 
-  useEffect(() => {
-    if (!rawImageUrl) return;
-    let cancelled = false;
-    setIsExtracting(true);
-    setExtractError(null);
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await extractSignatureFromDataUrl(rawImageUrl, { sensitivity, strokeWeight, inkColor, autoCrop: true });
-        if (!cancelled) setExtracted({ url: res.dataUrl, w: res.width, h: res.height });
-      } catch (err) {
-        if (!cancelled) setExtractError(err instanceof Error ? err.message : 'Extraction failed.');
-      } finally {
-        if (!cancelled) setIsExtracting(false);
-      }
-    }, 60);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [rawImageUrl, sensitivity, strokeWeight, inkColor]);
-
   const handleImageFile = async (file: File, options?: { fromClipboard?: boolean }) => {
-    if (!isImageFile(file)) return setExtractError('Unsupported image.');
-    setExtractError(null);
+    if (!isImageFile(file)) return setInputError('Unsupported image.');
+    setInputError(null);
     try {
       setRawImageUrl(await readFileAsDataUrl(file));
       const derived = deriveSignatureLabelFromFileName(file.name, options?.fromClipboard);
       if (derived) setSigName(derived);
     } catch {
-      setExtractError('Unreadable image.');
+      setInputError('Unreadable image.');
     }
   };
 
-  const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
-  pasteHandlerRef.current = (e) => {
-    const inTextInput = isTextInputElement(e.target);
-    const imageFile = getImageFileFromClipboardData(e.clipboardData);
-    const hasPlainText = Boolean(e.clipboardData?.getData('text/plain')?.trim());
+  useWindowEvent(
+    'paste',
+    (e) => {
+      const inTextInput = isTextInputElement(e.target);
+      const imageFile = getImageFileFromClipboardData(e.clipboardData);
+      const hasPlainText = Boolean(e.clipboardData?.getData('text/plain')?.trim());
 
-    if (inTextInput && (!imageFile || hasPlainText)) return;
+      if (inTextInput && (!imageFile || hasPlainText)) return;
 
-    if (imageFile) {
-      e.preventDefault();
-      void handleImageFile(imageFile, { fromClipboard: true });
-    } else if (!inTextInput) {
-      setExtractError('No clipboard image.');
-    }
-  };
-
-  useEffect(() => {
-    if (tab !== 'extract') return;
-    const listener = (e: ClipboardEvent) => pasteHandlerRef.current(e);
-    window.addEventListener('paste', listener);
-    return () => window.removeEventListener('paste', listener);
-  }, [tab]);
+      if (imageFile) {
+        e.preventDefault();
+        void handleImageFile(imageFile, { fromClipboard: true });
+      } else if (!inTextInput) {
+        setInputError('No clipboard image.');
+      }
+    },
+    tab === 'extract'
+  );
 
   const toCanvasPt = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const c = drawCanvasRef.current!;
@@ -206,7 +192,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
     c.setPointerCapture(e.pointerId);
     const pt = toCanvasPt(e);
     lastPtRef.current = pt;
-    ctx.fillStyle = DRAW_HEX[drawInk];
+    ctx.fillStyle = DRAW_INK_HEX[drawInk];
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
     ctx.fill();
@@ -220,7 +206,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
     if (!c || !prev || !ctx) return;
     const curr = toCanvasPt(e);
     const speed = Math.hypot(curr.x - prev.x, curr.y - prev.y) / Math.max(1, curr.time - prev.time);
-    ctx.strokeStyle = DRAW_HEX[drawInk];
+    ctx.strokeStyle = DRAW_INK_HEX[drawInk];
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(2.2, Math.min(5.8, 5.2 - speed * 1.4));
@@ -276,11 +262,21 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-6">
-      <div className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-6"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="signature-studio-title"
+        className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+      >
         <div className="flex items-start justify-between px-8 pt-7 pb-2 gap-4">
           <div className="space-y-2">
-            <h2 className="text-lg font-semibold text-slate-950 tracking-tight">Signatures</h2>
+            <h2 id="signature-studio-title" className="text-lg font-semibold text-slate-950 tracking-tight">Signatures</h2>
             <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5">
               {([['signature', 'Signature'], ['initials', 'Initials']] as const).map(([k, label]) => (
                 <button
@@ -318,8 +314,11 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                   return (
                     <div
                       key={sig.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => { onSelectSignature(sig.id, assetKind); onClose(); }}
-                      className={`group relative shrink-0 flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition ${active ? (assetKind === 'initials' ? 'bg-violet-50 ring-1 ring-violet-200' : 'bg-amber-50 ring-1 ring-amber-200') : 'bg-slate-100/70 hover:bg-slate-100'}`}
+                      onKeyDown={(e) => handleKeyboardActivate(e, () => { onSelectSignature(sig.id, assetKind); onClose(); })}
+                      className={`group relative shrink-0 flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition ${active ? (assetKind === 'initials' ? 'bg-violet-50 ring-1 ring-violet-200' : 'bg-amber-50 ring-1 ring-amber-200') : 'bg-slate-100/70 hover:bg-slate-100'}`}
                     >
                       <div className={`${assetKind === 'initials' ? 'w-14' : 'w-20'} h-9 checkerboard-bg rounded flex items-center justify-center p-1 overflow-hidden`}>
                         <img src={sig.dataUrl} alt={sig.name} className="max-w-full max-h-full object-contain" />
@@ -333,7 +332,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                         onClick={(e) => { e.stopPropagation(); onDeleteSignature(sig.id); }}
                         aria-label="Delete"
                         title="Delete"
-                        className="opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 p-1 rounded text-slate-400 hover:text-rose-600 transition"
+                        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute top-1.5 right-1.5 p-1 rounded text-slate-400 hover:text-rose-600 transition"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -350,7 +349,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => { setTab(id); setExtractError(null); }}
+                  onClick={() => { setTab(id); setInputError(null); }}
                   className={`pb-1.5 text-sm font-semibold transition relative ${
                     tab === id
                       ? `text-slate-950 after:absolute after:left-0 after:right-0 after:bottom-0 after:h-0.5 ${assetKind === 'initials' ? 'after:bg-violet-500' : 'after:bg-sign-gold'}`
@@ -362,8 +361,9 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
               ))}
             </div>
             <div className="flex items-center gap-2">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Name</label>
+              <label htmlFor="sig-studio-name" className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Name</label>
               <input
+                id="sig-studio-name"
                 type="text"
                 value={sigName}
                 onChange={(e) => setSigName(e.target.value)}
@@ -377,8 +377,9 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
             <div className="space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 items-end">
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Initials</label>
+                  <label htmlFor="sig-studio-initials" className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Initials</label>
                   <input
+                    id="sig-studio-initials"
                     type="text"
                     maxLength={5}
                     value={typedText}
@@ -400,27 +401,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2">
-                    {DRAW_INK_OPTIONS.map((c) => {
-                      const active = drawInk === c.id;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => setDrawInk(c.id)}
-                          title={c.label}
-                          aria-label={c.label}
-                          aria-pressed={active}
-                          style={{ backgroundColor: c.hex }}
-                          className={`w-5 h-5 rounded-full flex items-center justify-center transition ${
-                            active ? 'ring-2 ring-offset-2 ring-sign-navy' : 'hover:scale-110'
-                          }`}
-                        >
-                          {active && <Check className="w-3 h-3 text-white stroke-[3]" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <InkSwatchPicker value={drawInk} onChange={setDrawInk} />
                 </div>
               </div>
 
@@ -466,7 +447,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-baseline justify-between">
                         <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">Original</h3>
-                        <button type="button" onClick={() => { setRawImageUrl(null); setExtracted(null); setExtractError(null); }} className="text-xs font-medium text-amber-700 hover:text-amber-900 transition">Replace</button>
+                        <button type="button" onClick={() => { setRawImageUrl(null); setInputError(null); }} className="text-xs font-medium text-amber-700 hover:text-amber-900 transition">Replace</button>
                       </div>
                       <div className="h-44 rounded-lg bg-slate-100 flex items-center justify-center p-4">
                         <img src={rawImageUrl} alt="Original upload" className="max-w-full max-h-full object-contain rounded-sm" />
@@ -500,27 +481,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                           <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-slate-800 to-blue-700" />
                           Original
                         </button>
-                        <div className="flex items-center gap-2">
-                          {DRAW_INK_OPTIONS.map((c) => {
-                            const active = inkColor === c.id;
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => setInkColor(c.id)}
-                                title={c.label}
-                                aria-label={c.label}
-                                aria-pressed={active}
-                                style={{ backgroundColor: c.hex }}
-                                className={`w-5 h-5 rounded-full flex items-center justify-center transition ${
-                                  active ? 'ring-2 ring-offset-2 ring-sign-navy' : 'hover:scale-110'
-                                }`}
-                              >
-                                {active && <Check className="w-3 h-3 text-white stroke-[3]" />}
-                              </button>
-                            );
-                          })}
-                        </div>
+                        <InkSwatchPicker value={inkColor} onChange={setInkColor} />
                       </div>
                     </div>
 
@@ -531,7 +492,16 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
                             <span>{label}</span>
                             <span className="font-mono text-slate-400">{Math.round(val * 100)}%</span>
                           </div>
-                          <input type="range" min={min} max={max} step={0.01} value={val} onChange={(e) => setter(parseFloat(e.target.value))} className="w-full accent-sign-navy" />
+                          <input
+                            type="range"
+                            aria-label={label}
+                            min={min}
+                            max={max}
+                            step={0.01}
+                            value={val}
+                            onChange={(e) => setter(parseFloat(e.target.value))}
+                            className="w-full accent-sign-navy"
+                          />
                           <div className="flex justify-between text-[11px] text-slate-400">
                             <span>{low}</span>
                             <span>{high}</span>
@@ -547,27 +517,7 @@ export const SignatureStudioModal: React.FC<SignatureStudioModalProps> = ({
           ) : (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  {DRAW_INK_OPTIONS.map((c) => {
-                    const active = drawInk === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setDrawInk(c.id)}
-                        title={c.label}
-                        aria-label={c.label}
-                        aria-pressed={active}
-                        style={{ backgroundColor: c.hex }}
-                        className={`w-5 h-5 rounded-full flex items-center justify-center transition ${
-                          active ? 'ring-2 ring-offset-2 ring-sign-navy' : 'hover:scale-110'
-                        }`}
-                      >
-                        {active && <Check className="w-3 h-3 text-white stroke-[3]" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <InkSwatchPicker value={drawInk} onChange={setDrawInk} />
                 <button
                   type="button"
                   onClick={() => {

@@ -5,11 +5,14 @@
     "moduleResolution": "node",
     "lib": ["ES2022"],
     "outDir": "dist-electron",
-    "rootDir": "electron",
+    "rootDir": ".",
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["electron"]
+  "include": ["electron", "shared"]
 }

@@ -1,10 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } from 'electron';
+import * as crypto from 'node:crypto';
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { AppUpdaterController, type UpdateChannel } from './updater';
+import type { AppSettings, SessionSaveRequest, SignatureAsset } from '../shared/types';
+import { sanitizeAppSettings } from '../shared/settings';
+import { resolveAppRoot } from './paths';
+import { AppUpdaterController } from './updater';
 import { normalizeUpdateChannel } from './releaseTrack';
-import { SessionStore, type SessionSaveRequest } from './sessionStore';
+import { SessionStore } from './sessionStore';
 import {
   type AppUrlPolicy,
   MAX_OPEN_PDF_BYTES,
@@ -23,67 +27,18 @@ import {
 } from './security';
 import { PRIVATE_DIR_MODE, type VaultCipher, initVaultCipher, writeFileAtomic } from './vaultCrypto';
 
-interface SigBase {
-  id: string; name: string; width: number; height: number; createdAt: string;
-  sourceType: 'image' | 'drawn' | 'typed'; inkColor: 'original' | 'black' | 'blue' | 'navy';
-  assetKind?: 'signature' | 'initials';
+type SigRecord = Omit<SignatureAsset, 'dataUrl'> & { fileName: string };
+type SigPayload = SignatureAsset;
+interface DiskMeta {
+  signatures: SigRecord[];
+  settings: AppSettings;
 }
-type SigRecord = SigBase & { fileName: string };
-type SigPayload = SigBase & { dataUrl: string };
-interface AppSettings {
-  defaultDateFormat: 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY' | 'DD/MM/YYYY';
-  defaultTextSizeMode?: 'auto' | 'fixed';
-  defaultTextSizePt?: number;
-  defaultTextFont?: 'sans' | 'serif' | 'mono';
-  defaultTextColor?: string;
-  defaultTextBold?: boolean;
-  defaultTextItalic?: boolean;
-  activeSignatureId: string | null;
-  activeInitialsId?: string | null;
-  autoCheckUpdates?: boolean;
-  updateChannel?: UpdateChannel;
-  saveSessions?: boolean;
-  clearSessionOnExport?: boolean;
-  flattenOnExport?: boolean;
-}
-interface DiskMeta { signatures: SigRecord[]; settings: AppSettings; }
 
-const DEFAULT_SETTINGS: AppSettings = {
-  defaultDateFormat: 'MM/DD/YYYY',
-  defaultTextSizeMode: 'auto',
-  defaultTextSizePt: 14,
-  defaultTextFont: 'sans',
-  defaultTextColor: '#172542',
-  defaultTextBold: false,
-  defaultTextItalic: false,
-  activeSignatureId: null,
-  activeInitialsId: null,
-  autoCheckUpdates: false,
-  updateChannel: 'stable',
-  saveSessions: true,
-  clearSessionOnExport: true,
-  flattenOnExport: false,
-};
-const sanitizeTextSizePt = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(96, Math.max(6, value))) : 14;
-const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
-  defaultDateFormat: r?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
-  defaultTextSizeMode: r?.defaultTextSizeMode === 'fixed' ? 'fixed' : 'auto',
-  defaultTextSizePt: sanitizeTextSizePt(r?.defaultTextSizePt),
-  defaultTextFont: r?.defaultTextFont === 'serif' || r?.defaultTextFont === 'mono' ? r.defaultTextFont : 'sans',
-  defaultTextColor: typeof r?.defaultTextColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.defaultTextColor) ? r.defaultTextColor : '#172542',
-  defaultTextBold: typeof r?.defaultTextBold === 'boolean' ? r.defaultTextBold : false,
-  defaultTextItalic: typeof r?.defaultTextItalic === 'boolean' ? r.defaultTextItalic : false,
-  activeSignatureId: typeof r?.activeSignatureId === 'string' ? r.activeSignatureId : null,
-  activeInitialsId: typeof r?.activeInitialsId === 'string' ? r.activeInitialsId : null,
-  autoCheckUpdates: typeof r?.autoCheckUpdates === 'boolean' ? r.autoCheckUpdates : false,
-  updateChannel: normalizeUpdateChannel(r?.updateChannel, app.getVersion()),
-  saveSessions: typeof r?.saveSessions === 'boolean' ? r.saveSessions : true,
-  clearSessionOnExport: typeof r?.clearSessionOnExport === 'boolean' ? r.clearSessionOnExport : true,
-  flattenOnExport: typeof r?.flattenOnExport === 'boolean' ? r.flattenOnExport : false,
-});
+const sanitize = (raw?: Partial<AppSettings>): AppSettings =>
+  sanitizeAppSettings(raw, (channel) => normalizeUpdateChannel(channel, app.getVersion()));
 
-const distIndexPath = path.join(__dirname, '..', 'dist', 'index.html');
+const appRoot = resolveAppRoot(__dirname);
+const distIndexPath = path.join(appRoot, 'dist', 'index.html');
 const devServerUrl =
   !app.isPackaged && process.env.NODE_ENV !== 'production'
     ? (isAllowedDevServerUrl(process.env.VITE_DEV_SERVER_URL)
@@ -97,10 +52,20 @@ const appUrlPolicy: AppUrlPolicy = {
 };
 
 const savedPdfPaths = new Set<string>();
+const sigContentHashes = new Map<string, string>();
+let metaQueue: Promise<unknown> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
 let updater: AppUpdaterController | null = null;
 let sessionStore: SessionStore | null = null;
 let vaultCipher: VaultCipher | null = null;
+
+function enqueueMetaOp<T>(task: () => Promise<T>): Promise<T> {
+  const next = metaQueue.then(task, task);
+  metaQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+const hashBuffer = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
 
 const storeDir = () => path.join(app.getPath('userData'), 'yellowtab-vault');
 const sigsDir = () => path.join(storeDir(), 'signatures');
@@ -125,14 +90,19 @@ async function ensurePrivateDirs(): Promise<void> {
 
 async function readMeta(): Promise<DiskMeta> {
   await ensurePrivateDirs();
+  let raw: Buffer;
   try {
-    const raw = await fs.readFile(metaPath());
-    const text = vaultCipher ? vaultCipher.decryptText(raw) : raw.toString('utf-8');
-    const p = JSON.parse(text) as Partial<DiskMeta>;
-    return { signatures: Array.isArray(p.signatures) ? p.signatures : [], settings: sanitize(p.settings) };
-  } catch {
-    return { signatures: [], settings: sanitize() };
+    raw = await fs.readFile(metaPath());
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') {
+      return { signatures: [], settings: sanitize() };
+    }
+    throw err;
   }
+  const text = vaultCipher ? vaultCipher.decryptText(raw) : raw.toString('utf-8');
+  const p = JSON.parse(text) as Partial<DiskMeta>;
+  return { signatures: Array.isArray(p.signatures) ? p.signatures : [], settings: sanitize(p.settings) };
 }
 
 async function writeMeta(meta: DiskMeta) {
@@ -146,7 +116,7 @@ function resolveWindowIcon(): string | undefined {
   const name = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
   const candidates = [
     path.join(process.resourcesPath || '', name),
-    path.join(__dirname, '..', 'build', name),
+    path.join(appRoot, 'build', name),
   ];
   return candidates.find((p) => fsSync.existsSync(p));
 }
@@ -285,19 +255,22 @@ function registerIpc() {
 
   ipcMain.handle('store:load', async (e) => {
     assertTrustedSender(e);
-    const meta = await readMeta();
-    const signatures: SigPayload[] = [];
-    for (const { fileName, ...rest } of meta.signatures) {
-      const sigPath = resolvePathInsideDir(sigsDir(), fileName);
-      if (!sigPath) continue;
-      try {
-        const raw = await fs.readFile(sigPath);
-        const pngBytes = vaultCipher ? vaultCipher.decrypt(raw) : raw;
-        if (!isPngBuffer(pngBytes)) continue;
-        signatures.push({ ...rest, dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}` });
-      } catch {}
-    }
-    return { signatures, settings: meta.settings };
+    return enqueueMetaOp(async () => {
+      const meta = await readMeta();
+      const signatures: SigPayload[] = [];
+      for (const { fileName, ...rest } of meta.signatures) {
+        const sigPath = resolvePathInsideDir(sigsDir(), fileName);
+        if (!sigPath) continue;
+        try {
+          const raw = await fs.readFile(sigPath);
+          const pngBytes = vaultCipher ? vaultCipher.decrypt(raw) : raw;
+          if (!isPngBuffer(pngBytes)) continue;
+          sigContentHashes.set(rest.id, hashBuffer(pngBytes));
+          signatures.push({ ...rest, dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}` });
+        } catch {}
+      }
+      return { signatures, settings: meta.settings };
+    });
   });
 
   ipcMain.handle(
@@ -310,71 +283,81 @@ function registerIpc() {
       if (!Array.isArray(signatures) || signatures.length > MAX_SIGNATURES_COUNT) {
         throw new Error(`Cannot save more than ${MAX_SIGNATURES_COUNT} signatures.`);
       }
-      const meta = await readMeta();
-      const previousIds = new Set(meta.signatures.map((s) => s.id));
-      const kept = new Set<string>();
-      const nextIds = new Set<string>();
-      const records: SigRecord[] = [];
+      return enqueueMetaOp(async () => {
+        const meta = await readMeta();
+        const previousIds = new Set(meta.signatures.map((s) => s.id));
+        const kept = new Set<string>();
+        const nextIds = new Set<string>();
+        const records: SigRecord[] = [];
 
-      for (const sig of signatures) {
-        const safeId = sanitizeSignatureId(sig?.id);
-        const pngBuf = decodeAndValidatePngDataUrl(sig?.dataUrl, MAX_SIGNATURE_BYTES);
-        const fileName = `${safeId}.png`;
-        const sigPath = resolvePathInsideDir(sigsDir(), fileName);
-        if (!sigPath) throw new Error('Invalid signature file path.');
+        for (const sig of signatures) {
+          const safeId = sanitizeSignatureId(sig?.id);
+          const pngBuf = decodeAndValidatePngDataUrl(sig?.dataUrl, MAX_SIGNATURE_BYTES);
+          const fileName = `${safeId}.png`;
+          const sigPath = resolvePathInsideDir(sigsDir(), fileName);
+          if (!sigPath) throw new Error('Invalid signature file path.');
 
-        const payload = vaultCipher ? vaultCipher.encrypt(pngBuf) : pngBuf;
-        await writeFileAtomic(sigPath, payload);
-
-        kept.add(fileName);
-        nextIds.add(safeId);
-        records.push({
-          id: safeId,
-          name: typeof sig.name === 'string' ? sig.name.slice(0, 120) : 'Signature',
-          width: typeof sig.width === 'number' && Number.isFinite(sig.width) ? sig.width : 400,
-          height: typeof sig.height === 'number' && Number.isFinite(sig.height) ? sig.height : 140,
-          createdAt: typeof sig.createdAt === 'string' ? sig.createdAt : new Date().toISOString(),
-          sourceType: sig.sourceType === 'image' || sig.sourceType === 'drawn' || sig.sourceType === 'typed' ? sig.sourceType : 'drawn',
-          inkColor:
-            sig.inkColor === 'original' || sig.inkColor === 'black' || sig.inkColor === 'blue' || sig.inkColor === 'navy'
-              ? sig.inkColor
-              : 'original',
-          assetKind: sig.assetKind === 'initials' ? 'initials' : 'signature',
-          fileName,
-        });
-      }
-
-      const deletedIds = [...previousIds].filter((id) => !nextIds.has(id));
-      if (deletedIds.length > 0) {
-        await getSessionStore().purgeSignatureIds(deletedIds);
-      }
-
-      try {
-        for (const f of await fs.readdir(sigsDir())) {
-          if (f.endsWith('.png') && !kept.has(f)) {
-            const target = resolvePathInsideDir(sigsDir(), f);
-            if (target) await fs.unlink(target).catch(() => {});
+          const nextHash = hashBuffer(pngBuf);
+          const needsWrite = sigContentHashes.get(safeId) !== nextHash || !fsSync.existsSync(sigPath);
+          if (needsWrite) {
+            const payload = vaultCipher ? vaultCipher.encrypt(pngBuf) : pngBuf;
+            await writeFileAtomic(sigPath, payload);
+            sigContentHashes.set(safeId, nextHash);
           }
-        }
-      } catch {}
 
-      meta.signatures = records;
-      meta.settings.activeSignatureId = typeof activeSignatureId === 'string' ? activeSignatureId : null;
-      if (activeInitialsId !== undefined) {
-        meta.settings.activeInitialsId = typeof activeInitialsId === 'string' ? activeInitialsId : null;
-      }
-      await writeMeta(meta);
+          kept.add(fileName);
+          nextIds.add(safeId);
+          records.push({
+            id: safeId,
+            name: typeof sig.name === 'string' ? sig.name.slice(0, 120) : 'Signature',
+            width: typeof sig.width === 'number' && Number.isFinite(sig.width) ? sig.width : 400,
+            height: typeof sig.height === 'number' && Number.isFinite(sig.height) ? sig.height : 140,
+            createdAt: typeof sig.createdAt === 'string' ? sig.createdAt : new Date().toISOString(),
+            sourceType: sig.sourceType === 'image' || sig.sourceType === 'drawn' || sig.sourceType === 'typed' ? sig.sourceType : 'drawn',
+            inkColor:
+              sig.inkColor === 'original' || sig.inkColor === 'black' || sig.inkColor === 'blue' || sig.inkColor === 'navy'
+                ? sig.inkColor
+                : 'original',
+            assetKind: sig.assetKind === 'initials' ? 'initials' : 'signature',
+            fileName,
+          });
+        }
+
+        const deletedIds = [...previousIds].filter((id) => !nextIds.has(id));
+        if (deletedIds.length > 0) {
+          for (const id of deletedIds) sigContentHashes.delete(id);
+          await getSessionStore().purgeSignatureIds(deletedIds);
+        }
+
+        try {
+          for (const f of await fs.readdir(sigsDir())) {
+            if (f.endsWith('.png') && !kept.has(f)) {
+              const target = resolvePathInsideDir(sigsDir(), f);
+              if (target) await fs.unlink(target).catch(() => {});
+            }
+          }
+        } catch {}
+
+        meta.signatures = records;
+        meta.settings.activeSignatureId = typeof activeSignatureId === 'string' ? activeSignatureId : null;
+        if (activeInitialsId !== undefined) {
+          meta.settings.activeInitialsId = typeof activeInitialsId === 'string' ? activeInitialsId : null;
+        }
+        await writeMeta(meta);
+      });
     }
   );
 
   ipcMain.handle('store:save-settings', async (e, settings: AppSettings) => {
     assertTrustedSender(e);
-    const meta = await readMeta();
-    meta.settings = sanitize(settings);
-    await writeMeta(meta);
-    if (meta.settings.updateChannel) {
-      updater?.setChannel(meta.settings.updateChannel);
-    }
+    return enqueueMetaOp(async () => {
+      const meta = await readMeta();
+      meta.settings = sanitize(settings);
+      await writeMeta(meta);
+      if (meta.settings.updateChannel) {
+        updater?.setChannel(meta.settings.updateChannel);
+      }
+    });
   });
 
   ipcMain.handle('session:list', (e) => {
@@ -436,10 +419,29 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
-  vaultCipher = await initVaultCipher(storeDir(), safeStorage);
+  try {
+    vaultCipher = await initVaultCipher(storeDir(), safeStorage);
+  } catch (err) {
+    dialog.showErrorBox(
+      'Yellowtab Vault Error',
+      err instanceof Error ? err.message : 'Unable to unlock the local encrypted vault.'
+    );
+    app.quit();
+    return;
+  }
   configureSessionSecurity();
 
-  const meta = await readMeta();
+  let meta: DiskMeta;
+  try {
+    meta = await readMeta();
+  } catch (err) {
+    dialog.showErrorBox(
+      'Yellowtab Vault Error',
+      err instanceof Error ? err.message : 'Stored vault metadata could not be decrypted.'
+    );
+    app.quit();
+    return;
+  }
   updater = new AppUpdaterController(() => mainWindow, meta.settings.updateChannel);
   const isMac = process.platform === 'darwin';
   if (isMac) {
@@ -450,10 +452,6 @@ app.whenReady().then(async () => {
     const viewSubmenu: Electron.MenuItemConstructorOptions[] = [
       { role: 'reload' },
       ...(!app.isPackaged ? [{ role: 'toggleDevTools' } as Electron.MenuItemConstructorOptions] : []),
-      { type: 'separator' },
-      { role: 'resetZoom' },
-      { role: 'zoomIn' },
-      { role: 'zoomOut' },
       { type: 'separator' },
       { role: 'togglefullscreen' },
     ];

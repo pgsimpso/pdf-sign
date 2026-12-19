@@ -34,7 +34,10 @@ export function extractSignaturePixels(
   if (!n) return { rgba: new Uint8ClampedArray(0), width: 0, height: 0, inkCoverage: 0, detectedDarkBackground: false };
 
   let transparent = 0, opaque = 0;
-  for (let i = 0; i < n; i++) src[i * 4 + 3] < 200 ? transparent++ : opaque++;
+  for (let i = 0; i < n; i++) {
+    if (src[i * 4 + 3] < 200) transparent++;
+    else opaque++;
+  }
 
   const out = new Uint8ClampedArray(n * 4);
   const pal = inkColor === 'original' ? null : INK_PALETTES[inkColor];

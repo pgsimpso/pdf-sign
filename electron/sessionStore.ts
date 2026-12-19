@@ -1,64 +1,19 @@
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import type {
+  LoadedSession,
+  NormalizedRect,
+  PlacedStamp,
+  SessionSaveRequest,
+  SessionSummary,
+} from '../shared/types';
 import { MAX_SESSION_JSON_BYTES, isValidPngDataUrl } from './security';
 import { PRIVATE_DIR_MODE, type VaultCipher, writeFileAtomic, writeFileAtomicSync } from './vaultCrypto';
 
-export interface StoredRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface StoredStamp {
-  id: string;
-  pageIndex: number;
-  kind: 'signature' | 'initials' | 'date' | 'text';
-  rect: StoredRect;
-  rotation?: number;
-  signatureId?: string;
-  signatureDataUrl?: string;
-  text?: string;
-  fontSizeRatio?: number;
-  fontColor?: string;
-  fontFamily?: 'sans' | 'serif' | 'mono';
-  fontBold?: boolean;
-  fontItalic?: boolean;
-}
-
-export interface SessionSummary {
-  id: string;
-  fileName: string;
-  sourceFilePath?: string;
-  pageCount: number;
-  stampCount: number;
-  createdAt: string;
-  updatedAt: string;
-  lastExportedAt?: string | null;
-  hasUnsavedChanges: boolean;
-}
-
-export interface SessionSaveRequest {
-  id: string;
-  fileName: string;
-  sourceFilePath?: string;
-  pageCount: number;
-  stamps: StoredStamp[];
-  zoom?: number;
-  scrollTop?: number;
-  lastExportedAt?: string | null;
-  hasUnsavedChanges: boolean;
-  pdfBytes?: Uint8Array | number[];
-}
-
-export interface LoadedSession {
-  summary: SessionSummary;
-  pdfBytes: Uint8Array;
-  stamps: StoredStamp[];
-  zoom?: number;
-  scrollTop?: number;
-}
+export type StoredRect = NormalizedRect;
+export type StoredStamp = PlacedStamp;
+export type { SessionSummary, SessionSaveRequest, LoadedSession };
 
 type PersistedStamp = Omit<StoredStamp, 'signatureDataUrl'> & {
   signatureDataUrl?: string;
@@ -147,7 +102,7 @@ function isValidSummary(raw: unknown): raw is SessionSummary {
   );
 }
 
-function stripSummaryPath(summary: SessionSummary, id: string): SessionSummary {
+function stripSummaryPath(summary: SessionSummary & { sourceFilePath?: unknown }, id: string): SessionSummary {
   const { sourceFilePath: _omitted, ...rest } = summary;
   return { ...rest, id };
 }
@@ -249,7 +204,7 @@ export class SessionStore {
         }
       }
 
-      let existing: PersistedSessionFile | null = null;
+      let existing: PersistedSessionFile | null;
       try {
         const metaRaw = this.decodeBytes(await fs.readFile(metaPath)).toString('utf-8');
         existing = JSON.parse(metaRaw) as PersistedSessionFile;

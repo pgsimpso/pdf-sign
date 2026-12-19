@@ -34,6 +34,72 @@ const parseHex = (hex?: string) => {
   return rgb(parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255);
 };
 
+function canEncodeWithFont(font: PDFFont, text: string): boolean {
+  try {
+    font.encodeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function fallbackWinAnsiText(font: PDFFont, text: string): string {
+  const normalized = text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00A0/g, ' ');
+  let out = '';
+  for (const ch of normalized) {
+    if (canEncodeWithFont(font, ch)) {
+      out += ch;
+    } else {
+      const stripped = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+      if (stripped && canEncodeWithFont(font, stripped)) {
+        out += stripped;
+      } else {
+        out += '?';
+      }
+    }
+  }
+  return out;
+}
+
+function renderUnicodeTextToPngBytes(
+  text: string,
+  widthPt: number,
+  heightPt: number,
+  sizePt: number,
+  stamp: PlacedStamp
+): Uint8Array | null {
+  if (typeof document === 'undefined') return null;
+  const scale = 3;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(2, Math.round(widthPt * scale));
+  canvas.height = Math.max(2, Math.round(heightPt * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  try {
+    let fontSizePx = sizePt * scale;
+    const stylePrefix = `${stamp.fontItalic ? 'italic ' : ''}${stamp.fontBold ? 'bold ' : ''}`;
+    const cssFamily = getCssFontFamily(stamp.fontFamily);
+    ctx.font = `${stylePrefix}${fontSizePx}px ${cssFamily}`;
+    const measured = ctx.measureText(text).width;
+    if (measured > canvas.width * 0.98 && measured > 0) {
+      fontSizePx = Math.max(6 * scale, fontSizePx * ((canvas.width * 0.98) / measured));
+      ctx.font = `${stylePrefix}${fontSizePx}px ${cssFamily}`;
+    }
+    ctx.fillStyle = normalizeHexColor(stamp.fontColor);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(text, 2 * scale, canvas.height - Math.max(2 * scale, (canvas.height - fontSizePx) * 0.28));
+    return dataUrlToBytes(canvas.toDataURL('image/png'));
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 function resolveStandardFont(fontFamily?: TextFontFamily, bold?: boolean, italic?: boolean): StandardFonts {
   if (fontFamily === 'serif') {
     if (bold && italic) return StandardFonts.TimesRomanBoldItalic;
@@ -112,7 +178,7 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
     pdfDoc = await PDFDocument.load(originalPdfBytes, { updateMetadata: false });
   } catch (err) {
     if (isEncryptionError(err)) {
-      throw new Error('This PDF is encrypted and cannot be saved safely. Please decrypt it first.');
+      throw new Error('This PDF is encrypted and cannot be saved safely. Please decrypt it first.', { cause: err });
     }
     throw err;
   }
@@ -143,16 +209,29 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
       const imgA = png.width / Math.max(1, png.height), boxA = m.width / Math.max(1, m.height);
       const drawW = imgA > boxA ? m.width : m.height * imgA;
       const drawH = imgA > boxA ? m.width / imgA : m.height;
-      const pos = m.atRotated(imgA > boxA ? 0 : (m.width - drawW) * 0.5, imgA > boxA ? Math.max(0, (m.height - drawH) * 0.25) : 0, rotDeg);
+      const pos = m.atRotated(imgA > boxA ? 0 : (m.width - drawW) * 0.5, 0, rotDeg);
       page.drawImage(png, { ...pos, width: drawW, height: drawH, rotate: degrees(drawAngle) });
     } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
       const text = stamp.text.trim();
       const font = await getEmbeddedFont(stamp);
       const maxPt = Math.max(144, m.vh * 0.28);
       const base = Math.max(6, Math.min(maxPt, (stamp.fontSizeRatio ?? 0.0145) * m.vh));
-      const measured = font.widthOfTextAtSize(text, base);
-      const size = Math.max(6, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
-      page.drawText(text, { ...m.atRotated(2, Math.max(2, (m.height - size) * 0.28), rotDeg), size, font, color: parseHex(stamp.fontColor), rotate: degrees(drawAngle) });
+      if (canEncodeWithFont(font, text)) {
+        const measured = font.widthOfTextAtSize(text, base);
+        const size = Math.max(6, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
+        page.drawText(text, { ...m.atRotated(2, Math.max(2, (m.height - size) * 0.28), rotDeg), size, font, color: parseHex(stamp.fontColor), rotate: degrees(drawAngle) });
+      } else {
+        const unicodePngBytes = renderUnicodeTextToPngBytes(text, m.width, m.height, base, stamp);
+        if (unicodePngBytes) {
+          const embedded = await pdfDoc.embedPng(unicodePngBytes);
+          page.drawImage(embedded, { ...m.atRotated(0, 0, rotDeg), width: m.width, height: m.height, rotate: degrees(drawAngle) });
+        } else {
+          const safeText = fallbackWinAnsiText(font, text);
+          const measured = font.widthOfTextAtSize(safeText, base);
+          const size = Math.max(6, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
+          page.drawText(safeText, { ...m.atRotated(2, Math.max(2, (m.height - size) * 0.28), rotDeg), size, font, color: parseHex(stamp.fontColor), rotate: degrees(drawAngle) });
+        }
+      }
     }
   }
   return pdfDoc.save();
@@ -239,7 +318,7 @@ export async function exportFlattenedPdf(
           const drawW = imgA > boxA ? boxW : boxH * imgA;
           const drawH = imgA > boxA ? boxW / imgA : boxH;
           const drawX = boxX + (imgA > boxA ? 0 : (boxW - drawW) * 0.5);
-          const drawY = boxY + (imgA > boxA ? boxH - drawH - Math.max(0, (boxH - drawH) * 0.25) : 0);
+          const drawY = boxY + (imgA > boxA ? boxH - drawH : 0);
           ctx.drawImage(img, drawX, drawY, drawW, drawH);
         } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
           const text = stamp.text.trim();

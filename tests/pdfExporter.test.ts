@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as zlib from 'node:zlib';
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFArray, degrees } from 'pdf-lib';
-import { generateSampleContractPdf } from '../src/lib/samplePdfGenerator';
+import { generateSampleContractPdf } from './helpers/samplePdfGenerator';
 import { buildFlattenedPdfFromPageImages, exportSignedPdf, inspectPdfSecurity } from '../src/lib/pdfExporter';
 import type { PlacedStamp } from '../src/types';
 
@@ -278,6 +278,26 @@ describe('inspectPdfSecurity', () => {
       hasDigitalSignatures: false,
     });
     await expect(exportSignedPdf(encBytes, [])).rejects.toThrow(/encrypted/i);
+  });
+
+  it('handles non-WinAnsi Unicode text gracefully without throwing encoding errors', async () => {
+    const srcDoc = await PDFDocument.create();
+    srcDoc.addPage([612, 792]);
+    const srcBytes = await srcDoc.save();
+
+    const signed = await exportSignedPdf(srcBytes, [
+      {
+        id: 'unicode-1',
+        pageIndex: 0,
+        kind: 'text',
+        rect: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+        text: 'Łukasz — ✓ 日本語',
+        fontSizeRatio: 0.02,
+      },
+    ]);
+
+    const reloaded = await PDFDocument.load(signed);
+    expect(reloaded.getPageCount()).toBe(1);
   });
 });
 
