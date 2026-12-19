@@ -1,13 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Check, RotateCw, Minus, Plus } from 'lucide-react';
-import type { DateFormatOption, NormalizedRect, PlacedStamp } from '../types';
+import type { DateFormatOption, NormalizedRect, PdfPageInfo, PlacedStamp, TextFontFamily } from '../types';
 import { formatDate, getTodayFormatted } from '../lib/dateUtils';
 import { clamp } from '../lib/mathUtils';
+import {
+  OBJECT_SIZE_OPTIONS,
+  TEXT_COLOR_PRESETS,
+  TEXT_FONT_OPTIONS,
+  buildResizedTextStampPatch,
+  fontSizeRatioToPt,
+  getCssFontFamily,
+  stepTextSizePt,
+} from '../lib/textStyleUtils';
 
 export type PlacementTool = 'select' | 'signature' | 'initials' | 'date' | 'text';
 
 export interface PageOverlayProps {
   pageIndex: number;
+  pageInfo: PdfPageInfo;
   pageWidthPx: number;
   pageHeightPx: number;
   stamps: PlacedStamp[];
@@ -23,12 +33,7 @@ export interface PageOverlayProps {
   onManualPlace: (pageIndex: number, normX: number, normY: number) => void;
 }
 
-const QUICK_DATE_FORMATS: Array<[DateFormatOption, string]> = [
-  ['MM/DD/YYYY', 'MM/DD/YYYY'],
-  ['YYYY-MM-DD', 'YYYY-MM-DD'],
-  ['MMM D, YYYY', 'Month Day'],
-  ['DD/MM/YYYY', 'DD/MM/YYYY'],
-];
+const QUICK_DATE_FORMATS: DateFormatOption[] = ['MM/DD/YYYY', 'YYYY-MM-DD', 'MMM D, YYYY', 'DD/MM/YYYY'];
 
 const wrapAngle = (deg: number) => {
   let a = (((deg + 180) % 360) + 360) % 360 - 180;
@@ -67,12 +72,37 @@ type DragState =
       origRotation: number;
     };
 
+let measureCanvasCtx: CanvasRenderingContext2D | null | undefined;
+
+function measureTextWidthPx(
+  text: string,
+  fontSizePx: number,
+  fontFamily?: TextFontFamily,
+  bold?: boolean,
+  italic?: boolean
+): number {
+  if (!text) return 0;
+  if (typeof document === 'undefined') return text.length * fontSizePx * 0.6;
+  if (measureCanvasCtx === undefined) {
+    try {
+      measureCanvasCtx = document.createElement('canvas').getContext('2d');
+    } catch {
+      measureCanvasCtx = null;
+    }
+  }
+  if (!measureCanvasCtx) return text.length * fontSizePx * 0.6;
+  const prefix = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}`;
+  measureCanvasCtx.font = `${prefix}${fontSizePx}px ${getCssFontFamily(fontFamily)}`;
+  return measureCanvasCtx.measureText(text).width;
+}
+
 export const PageOverlay: React.FC<PageOverlayProps> = ({
-  pageIndex, pageWidthPx, pageHeightPx, stamps, selectedStampId, editingStampId, tool,
+  pageIndex, pageInfo, pageWidthPx, pageHeightPx, stamps, selectedStampId, editingStampId, tool,
   defaultDateFormat, onSelectStamp, onEditStamp, onUpdateStamp, onBeginTransform,
   onDeleteStamp, onManualPlace,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const editInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
@@ -194,16 +224,156 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
     onUpdateStamp(stampId, { rotation: 0 });
   };
 
-  const nudgeFontSize = (stamp: PlacedStamp, delta: number) => {
+  const setStampFontSizePt = (stamp: PlacedStamp, nextPt: number) => {
     onBeginTransform?.();
-    const current = stamp.fontSizeRatio ?? 0.0145;
-    const next = Number(clamp(current + delta, 0.009, 0.032).toFixed(4));
-    const minHeight = Math.min(0.18, next * 2.1);
-    const patch: Partial<PlacedStamp> = { fontSizeRatio: next };
-    if (stamp.rect.height < minHeight) {
-      patch.rect = { ...stamp.rect, height: minHeight, y: clamp(stamp.rect.y, 0, 1 - minHeight) };
+    onUpdateStamp(stamp.id, buildResizedTextStampPatch(stamp, nextPt, pageInfo));
+  };
+
+  const nudgeFontSize = (stamp: PlacedStamp, direction: -1 | 1) => {
+    const currentPt = fontSizeRatioToPt(stamp.fontSizeRatio, pageInfo);
+    setStampFontSizePt(stamp, stepTextSizePt(currentPt, direction));
+  };
+
+  const updateStampText = (stamp: PlacedStamp, nextText: string, fontSizePx: number) => {
+    const patch: Partial<PlacedStamp> = { text: nextText };
+    if (stamp.kind === 'text' && pageWidthPx > 0 && nextText.length > 0) {
+      const textWidthPx = measureTextWidthPx(nextText, fontSizePx, stamp.fontFamily, stamp.fontBold, stamp.fontItalic);
+      const neededWidthNorm = (textWidthPx + Math.max(18, fontSizePx * 0.8)) / pageWidthPx;
+      const maxWidthNorm = Math.max(stamp.rect.width, 0.98 - stamp.rect.x);
+      if (neededWidthNorm > stamp.rect.width && neededWidthNorm <= maxWidthNorm + 0.001) {
+        patch.rect = {
+          ...stamp.rect,
+          width: clamp(neededWidthNorm, stamp.rect.width, maxWidthNorm),
+        };
+      } else if (neededWidthNorm > maxWidthNorm && maxWidthNorm > stamp.rect.width) {
+        patch.rect = {
+          ...stamp.rect,
+          width: maxWidthNorm,
+        };
+      }
     }
     onUpdateStamp(stamp.id, patch);
+  };
+
+  const renderTextControls = (stamp: PlacedStamp, currentPt: number, isEditing: boolean) => {
+    const sizeOptions = OBJECT_SIZE_OPTIONS.includes(currentPt as (typeof OBJECT_SIZE_OPTIONS)[number])
+      ? OBJECT_SIZE_OPTIONS
+      : [...OBJECT_SIZE_OPTIONS, currentPt].sort((a, b) => a - b);
+    const activeFont = stamp.fontFamily ?? 'sans';
+    const activeColor = (stamp.fontColor || '#172542').toLowerCase();
+    const refocusEditor = () => {
+      if (isEditing) {
+        window.requestAnimationFrame(() => editInputRef.current?.focus());
+      }
+    };
+
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => nudgeFontSize(stamp, -1)}
+          title="Smaller"
+          aria-label="Decrease text size"
+          className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] font-semibold text-slate-200 hover:text-white transition"
+        >
+          A−
+        </button>
+        <select
+          aria-label="Text size"
+          value={currentPt}
+          onChange={(e) => {
+            const parsed = Number.parseInt(e.target.value, 10);
+            if (Number.isFinite(parsed)) setStampFontSizePt(stamp, parsed);
+            refocusEditor();
+          }}
+          className="bg-slate-800 hover:bg-slate-700 text-slate-100 text-[10px] font-mono rounded px-1 py-0.5 outline-none cursor-pointer transition"
+        >
+          {sizeOptions.map((pt) => (
+            <option key={pt} value={pt} className="bg-slate-900 text-white">
+              {pt}pt
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => nudgeFontSize(stamp, 1)}
+          title="Larger"
+          aria-label="Increase text size"
+          className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] font-semibold text-slate-200 hover:text-white transition"
+        >
+          A+
+        </button>
+        <span className="mx-0.5 h-3 w-px bg-white/15" />
+        <select
+          aria-label="Font family"
+          value={activeFont}
+          onChange={(e) => {
+            onBeginTransform?.();
+            onUpdateStamp(stamp.id, { fontFamily: e.target.value as TextFontFamily });
+            refocusEditor();
+          }}
+          className="bg-slate-800 hover:bg-slate-700 text-slate-100 text-[10px] rounded px-1 py-0.5 outline-none cursor-pointer transition"
+        >
+          {TEXT_FONT_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id} className="bg-slate-900 text-white">
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => {
+            onBeginTransform?.();
+            onUpdateStamp(stamp.id, { fontBold: !stamp.fontBold });
+          }}
+          title="Bold"
+          aria-label="Bold"
+          aria-pressed={Boolean(stamp.fontBold)}
+          className={`w-5 h-5 rounded text-[10px] font-bold flex items-center justify-center transition ${
+            stamp.fontBold ? 'bg-amber-400 text-slate-950' : 'text-slate-200 hover:bg-white/15 hover:text-white'
+          }`}
+        >
+          B
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onBeginTransform?.();
+            onUpdateStamp(stamp.id, { fontItalic: !stamp.fontItalic });
+          }}
+          title="Italic"
+          aria-label="Italic"
+          aria-pressed={Boolean(stamp.fontItalic)}
+          className={`w-5 h-5 rounded text-[10px] italic font-serif flex items-center justify-center transition ${
+            stamp.fontItalic ? 'bg-amber-400 text-slate-950' : 'text-slate-200 hover:bg-white/15 hover:text-white'
+          }`}
+        >
+          I
+        </button>
+        <span className="mx-0.5 h-3 w-px bg-white/15" />
+        <div className="inline-flex items-center gap-1 px-0.5">
+          {TEXT_COLOR_PRESETS.map((c) => {
+            const isActive = activeColor === c.hex.toLowerCase();
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  onBeginTransform?.();
+                  onUpdateStamp(stamp.id, { fontColor: c.hex });
+                }}
+                title={c.label}
+                aria-label={c.label}
+                style={{ backgroundColor: c.hex }}
+                className={`w-3 h-3 rounded-full transition ${
+                  isActive ? 'ring-1 ring-white ring-offset-1 ring-offset-slate-900 scale-110' : 'opacity-80 hover:opacity-100'
+                }`}
+              />
+            );
+          })}
+        </div>
+      </>
+    );
   };
 
   return (
@@ -231,8 +401,22 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
         const isRotating = stamp.id === rotatingId;
         const isTextLike = stamp.kind === 'date' || stamp.kind === 'text';
         const rot = stamp.rotation ?? 0;
-        const fontSizePx = Math.max(9, Math.round((stamp.fontSizeRatio ?? 0.0145) * pageHeightPx));
-        const textStyle = { fontSize: `${fontSizePx}px`, color: stamp.fontColor || '#172542' };
+        const fontSizePx = Math.max(6, Math.round((stamp.fontSizeRatio ?? 0.0145) * pageHeightPx));
+        const currentPt = isTextLike ? fontSizeRatioToPt(stamp.fontSizeRatio, pageInfo) : 14;
+        const textStyle: React.CSSProperties = {
+          fontSize: `${fontSizePx}px`,
+          color: stamp.fontColor || '#172542',
+          fontFamily: getCssFontFamily(stamp.fontFamily),
+          fontWeight: stamp.fontBold ? 700 : 400,
+          fontStyle: stamp.fontItalic ? 'italic' : 'normal',
+        };
+        const showEditBarAbove = (stamp.kind === 'date' && isEditing) || stamp.rect.y + stamp.rect.height > 0.88;
+        const barAnchorClass =
+          stamp.rect.x < 0.18 ? 'left-0' : stamp.rect.x + stamp.rect.width > 0.82 ? 'right-0' : 'left-1/2';
+        const barTransform =
+          barAnchorClass === 'left-1/2'
+            ? `translateX(-50%) rotate(${-rot}deg)`
+            : `rotate(${-rot}deg)`;
 
         return (
           <div
@@ -263,19 +447,20 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                 {isEditing ? (
                   <div className="relative w-full" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                     <input
+                      ref={editInputRef}
                       autoFocus
                       type="text"
-                      placeholder={stamp.kind === 'date' ? 'Enter date...' : 'Type text...'}
+                      placeholder={stamp.kind === 'date' ? 'Date' : 'Text'}
                       value={stamp.text ?? ''}
-                      onChange={(e) => onUpdateStamp(stamp.id, { text: e.target.value })}
+                      onChange={(e) => updateStampText(stamp, e.target.value, fontSizePx)}
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') onEditStamp(null); }}
                       style={textStyle}
-                      className="w-full bg-white/95 rounded px-1 py-0 ring-1 ring-blue-500 outline-none font-sans leading-tight shadow-sm"
+                      className="w-full bg-white/95 rounded px-1 py-0 ring-1 ring-blue-500 outline-none leading-tight shadow-sm"
                     />
                     {stamp.kind === 'date' && (
                       <div className={`absolute top-full mt-1.5 z-50 w-56 rounded-lg bg-slate-900 text-white p-3 shadow-floating ${stamp.rect.x > 0.52 ? 'right-0' : 'left-0'}`}>
                         <div className="flex items-center justify-between mb-2">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Edit Date</span>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Date</span>
                           <button type="button" onClick={() => onEditStamp(null)} className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:text-emerald-300">
                             <Check className="w-3 h-3" /> Done
                           </button>
@@ -290,26 +475,53 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                           className="w-full mb-2.5 px-2 py-1 text-xs rounded bg-slate-800 text-white outline-none focus:ring-1 focus:ring-amber-400"
                         />
                         <div className="grid grid-cols-2 gap-1">
-                          {QUICK_DATE_FORMATS.map(([fmt, label]) => (
-                            <button
-                              key={fmt}
-                              type="button"
-                              onClick={() => onUpdateStamp(stamp.id, { text: getTodayFormatted(fmt) })}
-                              title={getTodayFormatted(fmt)}
-                              className="text-left px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition truncate"
-                            >
-                              {label}
-                            </button>
-                          ))}
+                          {(() => {
+                            const seen = new Set<string>();
+                            const options = QUICK_DATE_FORMATS.map((fmt) => ({
+                              fmt,
+                              label: getTodayFormatted(fmt),
+                            })).filter(({ label }) => {
+                              if (seen.has(label)) return false;
+                              seen.add(label);
+                              return true;
+                            });
+                            return options.map(({ fmt, label }, idx) => (
+                              <button
+                                key={fmt}
+                                type="button"
+                                onClick={() => onUpdateStamp(stamp.id, { text: label })}
+                                title={fmt}
+                                className={`text-left px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition truncate ${
+                                  options.length === 3 && idx === 2 ? 'col-span-2' : ''
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ));
+                          })()}
                         </div>
                       </div>
                     )}
                   </div>
                 ) : (
-                  <div style={textStyle} title="Click to edit, or drag to move" className="w-full truncate font-sans leading-tight tracking-tight">
+                  <div style={textStyle} title="Click to edit" className="w-full truncate leading-tight tracking-tight">
                     {stamp.text}
                   </div>
                 )}
+              </div>
+            )}
+
+            {isEditing && isTextLike && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'SELECT') e.preventDefault();
+                }}
+                onClick={(e) => e.stopPropagation()}
+                style={{ transform: barTransform }}
+                className={`absolute ${showEditBarAbove ? '-top-9' : '-bottom-9'} ${barAnchorClass} z-50 inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap`}
+              >
+                {renderTextControls(stamp, currentPt, true)}
               </div>
             )}
 
@@ -333,8 +545,8 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                     onPointerDown={(e) => startRotate(e, stamp)}
                     onDoubleClick={(e) => { e.stopPropagation(); resetRotation(stamp.id); }}
                     onClick={(e) => e.stopPropagation()}
-                    title="Drag to rotate (Shift snaps 15°, double-click resets)"
-                    aria-label="Rotate item"
+                    title="Rotate (Shift: 15°, double-click: reset)"
+                    aria-label="Rotate"
                     className="w-5 h-5 rounded-full bg-white border border-blue-500 text-blue-600 hover:bg-blue-600 hover:text-white flex items-center justify-center shadow cursor-grab active:cursor-grabbing transition"
                   >
                     <RotateCw className="w-3 h-3" />
@@ -346,8 +558,8 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                   type="button"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => { e.stopPropagation(); onDeleteStamp(stamp.id); }}
-                  title="Remove item"
-                  aria-label="Remove item"
+                  title="Delete"
+                  aria-label="Delete"
                   className={`absolute -top-2 -right-2 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow transition z-40 ${
                     isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                   }`}
@@ -367,36 +579,19 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => e.stopPropagation()}
-                    style={{ transform: `translateX(-50%) rotate(${-rot}deg)` }}
-                    className="absolute -bottom-8 left-1/2 z-50 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap"
+                    style={{ transform: barTransform }}
+                    className={`absolute ${stamp.rect.y + stamp.rect.height > 0.88 ? '-top-11' : '-bottom-9'} ${barAnchorClass} z-50 inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-slate-900/95 text-white shadow-floating whitespace-nowrap`}
                   >
                     {isTextLike && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => nudgeFontSize(stamp, -0.002)}
-                          title="Decrease text size"
-                          aria-label="Decrease text size"
-                          className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] font-semibold text-slate-200 hover:text-white transition"
-                        >
-                          A−
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => nudgeFontSize(stamp, 0.002)}
-                          title="Increase text size"
-                          aria-label="Increase text size"
-                          className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] font-semibold text-slate-200 hover:text-white transition"
-                        >
-                          A+
-                        </button>
+                        {renderTextControls(stamp, currentPt, false)}
                         <span className="mx-1 h-3 w-px bg-white/15" />
                       </>
                     )}
                     <button
                       type="button"
                       onClick={(e) => nudgeStampRotation(stamp, e.shiftKey ? -5 : -0.5)}
-                      title="Rotate counter-clockwise 0.5° (Shift: 5°)"
+                      title="Rotate left"
                       aria-label="Rotate left"
                       className="p-0.5 rounded hover:bg-white/15 text-slate-300 hover:text-white transition"
                     >
@@ -406,7 +601,7 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                     <button
                       type="button"
                       onClick={(e) => nudgeStampRotation(stamp, e.shiftKey ? 5 : 0.5)}
-                      title="Rotate clockwise 0.5° (Shift: 5°)"
+                      title="Rotate right"
                       aria-label="Rotate right"
                       className="p-0.5 rounded hover:bg-white/15 text-slate-300 hover:text-white transition"
                     >
@@ -416,7 +611,7 @@ export const PageOverlay: React.FC<PageOverlayProps> = ({
                       <button
                         type="button"
                         onClick={() => resetRotation(stamp.id)}
-                        title="Reset rotation to 0°"
+                        title="Reset"
                         className="ml-0.5 px-1 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-amber-300 transition"
                       >
                         0°

@@ -3,6 +3,8 @@ export type InkColorPreset = 'original' | 'black' | 'blue' | 'navy';
 export type AssetKind = 'signature' | 'initials';
 export type DateFormatOption = 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY' | 'DD/MM/YYYY';
 export type UpdateChannel = 'stable' | 'beta';
+export type TextFontFamily = 'sans' | 'serif' | 'mono';
+export type TextSizeMode = 'auto' | 'fixed';
 
 export interface SignatureAsset {
   id: string; name: string; dataUrl: string; width: number; height: number;
@@ -14,10 +16,17 @@ export interface PlacedStamp {
   id: string; pageIndex: number; kind: 'signature' | 'initials' | 'date' | 'text'; rect: NormalizedRect;
   rotation?: number; signatureId?: string; signatureDataUrl?: string;
   text?: string; fontSizeRatio?: number; fontColor?: string;
+  fontFamily?: TextFontFamily; fontBold?: boolean; fontItalic?: boolean;
 }
 
 export interface AppSettings {
   defaultDateFormat: DateFormatOption;
+  defaultTextSizeMode: TextSizeMode;
+  defaultTextSizePt: number;
+  defaultTextFont: TextFontFamily;
+  defaultTextColor: string;
+  defaultTextBold: boolean;
+  defaultTextItalic: boolean;
   activeSignatureId: string | null;
   activeInitialsId?: string | null;
   autoCheckUpdates: boolean;

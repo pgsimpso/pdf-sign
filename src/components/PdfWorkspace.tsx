@@ -4,7 +4,7 @@ import { PanelLeftClose, PanelLeftOpen, Trash2, X } from 'lucide-react';
 import type { PdfPageInfo, PlacedStamp, SessionSaveStatus } from '../types';
 import { PageOverlay, type PageOverlayProps, type PlacementTool } from './PageOverlay';
 
-type SharedOverlayProps = Omit<PageOverlayProps, 'pageIndex' | 'pageWidthPx' | 'pageHeightPx'>;
+type SharedOverlayProps = Omit<PageOverlayProps, 'pageIndex' | 'pageInfo' | 'pageWidthPx' | 'pageHeightPx'>;
 
 const TOOL_LABELS: Record<Exclude<PlacementTool, 'select'>, string> = {
   signature: 'Signature',
@@ -17,7 +17,7 @@ const stampLabel = (stamp: PlacedStamp): string => {
   if (stamp.kind === 'signature') return 'Signature';
   if (stamp.kind === 'initials') return 'Initials';
   if (stamp.kind === 'date') return stamp.text?.trim() || 'Date';
-  return stamp.text?.trim() || 'Custom Text';
+  return stamp.text?.trim() || 'Text';
 };
 
 const PdfPageView: React.FC<
@@ -92,9 +92,9 @@ const PdfPageView: React.FC<
       style={{ width: `${cssW}px`, height: `${cssH}px` }}
     >
       <canvas ref={canvasRef} className="block w-full h-full rounded-sm" style={{ width: `${cssW}px`, height: `${cssH}px` }} />
-      <PageOverlay {...overlay} pageIndex={pageInfo.pageIndex} pageWidthPx={cssW} pageHeightPx={cssH} />
-      <div className="pointer-events-none absolute -bottom-6 right-0 text-[11px] font-medium text-slate-400">
-        Page {pageInfo.pageIndex + 1} of {totalPages}
+      <PageOverlay {...overlay} pageIndex={pageInfo.pageIndex} pageInfo={pageInfo} pageWidthPx={cssW} pageHeightPx={cssH} />
+      <div className="pointer-events-none absolute -bottom-6 right-0 text-[11px] font-mono text-slate-400">
+        {pageInfo.pageIndex + 1} / {totalPages}
       </div>
     </div>
   );
@@ -144,19 +144,19 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-baseline gap-2">
-                  <h2 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Placed Items</h2>
+                  <h2 className="text-[11px] font-semibold uppercase tracking-[0.13em] text-slate-400">Items</h2>
                   {sortedStamps.length > 0 && (
                     <span className="text-[11px] font-mono text-slate-400">{sortedStamps.length}</span>
                   )}
                 </div>
-                <button type="button" onClick={() => setSidebarOpen(false)} className="p-1 -mr-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition" title="Collapse sidebar" aria-label="Collapse sidebar">
+                <button type="button" onClick={() => setSidebarOpen(false)} className="p-1 -mr-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition" title="Hide sidebar" aria-label="Hide sidebar">
                   <PanelLeftClose className="w-4 h-4" />
                 </button>
               </div>
 
               {sortedStamps.length === 0 ? (
                 <div data-empty-state="placed-items" className="py-3">
-                  <p className="text-xs font-medium text-slate-500">No items placed yet.</p>
+                  <p className="text-xs font-medium text-slate-500">None yet</p>
                 </div>
               ) : (
                 <ul role="list" className="space-y-1 -mx-2 max-h-[46vh] overflow-y-auto pr-1">
@@ -235,7 +235,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               className="shrink-0 border-t border-slate-200/80 px-5 py-2.5 flex items-center gap-2 text-[11px] text-slate-500"
               title={
                 lastSavedAt
-                  ? `Session auto-saved locally at ${new Date(lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+                  ? `Draft saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
                   : undefined
               }
             >
@@ -252,12 +252,12 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               />
               <span className="truncate">
                 {saveStatus === 'saving'
-                  ? 'Saving draft…'
+                  ? 'Saving…'
                   : saveStatus === 'error'
-                    ? 'Auto-save unavailable'
+                    ? 'Draft unsaved'
                     : !hasUnsavedChanges && lastExportedAt
-                      ? 'PDF exported'
-                      : 'Session auto-saved'}
+                      ? 'Exported'
+                      : 'Draft saved'}
               </span>
             </div>
           )}
@@ -278,7 +278,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
             <div className="pointer-events-auto px-3.5 py-1.5 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-floating backdrop-blur flex items-center gap-2 whitespace-nowrap">
               <span className={`w-2 h-2 rounded-full animate-pulse ${overlay.tool === 'initials' ? 'bg-violet-400' : 'bg-amber-400'}`} />
               <span>
-                Click page to place{' '}
+                Place{' '}
                 <strong className={overlay.tool === 'initials' ? 'text-violet-300' : 'text-amber-300'}>
                   {TOOL_LABELS[overlay.tool]}
                 </strong>
@@ -286,7 +286,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={onCancelTool}
-                title="Cancel placement (Esc)"
+                title="Cancel (Esc)"
                 aria-label="Cancel placement"
                 className="ml-1 p-0.5 rounded-full text-slate-400 hover:text-white hover:bg-white/15 transition"
               >

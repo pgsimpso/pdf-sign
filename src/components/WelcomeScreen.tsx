@@ -44,13 +44,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   return (
     <div className="flex-1 overflow-y-auto bg-[#fafaf9] flex items-center justify-center px-8 py-10">
       <div className="w-full max-w-xl space-y-7">
-        <div className="space-y-3">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-700">Yellowtab</div>
-          <h1 className="text-4xl font-semibold text-slate-950 tracking-[-0.025em] leading-[1.1]">Fill &amp; Sign PDFs</h1>
-          <p className="text-[15px] text-slate-500 leading-relaxed max-w-md pt-0.5">
-            Drop in any PDF to place your signature, initials, date, or custom text right where you need it.
-          </p>
-        </div>
+        <h1 className="text-4xl font-semibold text-slate-950 tracking-[-0.025em] leading-[1.1]">Fill &amp; Sign</h1>
 
         <div
           data-empty-state="pdf-dropzone"
@@ -65,7 +59,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           className={`rounded-lg px-8 ${hasSessions ? 'py-9' : 'py-12'} text-center transition-all space-y-4 ${isDragOver ? 'bg-amber-50 ring-2 ring-amber-400' : 'bg-slate-200/55'}`}
         >
           <FileUp className="w-7 h-7 mx-auto text-slate-700 stroke-[1.75]" />
-          <p className="text-[15px] font-semibold text-slate-900">Drop any PDF here.</p>
+          <p className="text-[15px] font-semibold text-slate-900">Drop a PDF</p>
           <button type="button" onClick={onOpenPdf} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sign-gold hover:bg-sign-goldHover text-slate-950 text-xs font-bold shadow-sm transition">
             Open PDF
           </button>
@@ -76,7 +70,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <History className="w-3.5 h-3.5 text-slate-400" />
-                <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">Recent Sessions</h2>
+                <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">Recent</h2>
               </div>
               {sessions.length > 1 && (
                 <button
@@ -84,7 +78,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   onClick={onClearSessions}
                   className="text-xs font-medium text-slate-400 hover:text-slate-700 transition"
                 >
-                  Clear All
+                  Clear
                 </button>
               )}
             </div>
@@ -157,8 +151,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                           e.stopPropagation();
                           onDeleteSession(session.id);
                         }}
-                        title="Remove session"
-                        aria-label="Remove session"
+                        title="Remove draft"
+                        aria-label="Remove draft"
                         className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

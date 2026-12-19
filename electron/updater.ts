@@ -275,7 +275,7 @@ export class AppUpdaterController {
         this.updateState({
           phase: 'unsupported',
           canAutoDownload: false,
-          error: 'Auto-updates run in packaged builds. Install a release build to test updates.',
+          error: 'Release builds only.',
           lastCheckedAt: new Date().toISOString(),
         });
       }

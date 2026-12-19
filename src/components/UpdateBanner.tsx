@@ -47,12 +47,11 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
           <span className="truncate text-slate-100">
             {isDowngrade ? (
               <>
-                Stable <strong className="text-white font-semibold">v{versionKey}</strong> is available (switch from beta).
+                Stable <strong className="text-white font-semibold">v{versionKey}</strong>
               </>
             ) : (
               <>
-                {latestIsPrerelease ? 'Beta update' : 'Update'}{' '}
-                <strong className="text-white font-semibold">v{versionKey}</strong> is available.
+                <strong className="text-white font-semibold">v{versionKey}</strong> available
               </>
             )}
           </span>
@@ -61,7 +60,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
         {phase === 'downloading' && (
           <div className="flex items-center gap-3 min-w-0">
             <span className="whitespace-nowrap text-slate-100">
-              Downloading <strong className="text-white font-semibold">v{versionKey}</strong>
+              <strong className="text-white font-semibold">v{versionKey}</strong>
             </span>
             <div className="w-36 h-1.5 rounded-full bg-white/15 overflow-hidden shrink-0">
               <div
@@ -75,8 +74,8 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
         {phase === 'downloaded' && (
           <span className="truncate text-slate-100">
-            {isDowngrade ? 'Stable' : latestIsPrerelease ? 'Beta update' : 'Update'}{' '}
-            <strong className="text-white font-semibold">v{versionKey}</strong> is ready to install (also installs on quit).
+            {isDowngrade && 'Stable '}
+            <strong className="text-white font-semibold">v{versionKey}</strong> ready
           </span>
         )}
       </div>
@@ -89,7 +88,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-sign-gold hover:bg-sign-goldHover text-slate-950 text-xs font-semibold transition"
           >
             {canAutoDownload ? <Download className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
-            <span>{canAutoDownload ? 'Download' : 'Open Release'}</span>
+            <span>{canAutoDownload ? 'Download' : 'Open'}</span>
           </button>
         )}
 

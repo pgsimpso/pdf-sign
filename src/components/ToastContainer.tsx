@@ -39,13 +39,13 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
                   {onOpenFile && (
                     <button type="button" onClick={() => onOpenFile(toast.filePath!)} className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded bg-amber-400 text-slate-950 hover:bg-amber-300 transition">
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Open PDF
+                      Open
                     </button>
                   )}
                   {onRevealFile && (
                     <button type="button" onClick={() => onRevealFile(toast.filePath!)} className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded bg-white/10 text-slate-100 hover:bg-white/20 transition">
                       <FolderOpen className="w-3.5 h-3.5" />
-                      Show File
+                      Show
                     </button>
                   )}
                 </div>

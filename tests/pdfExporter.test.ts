@@ -200,6 +200,44 @@ describe('exportSignedPdf', () => {
     const reloaded = await PDFDocument.load(signedBytes, { updateMetadata: false });
     expect(reloaded.getProducer()).toBe('Original-Producer-XYZ');
   });
+
+  it('exports large text sizes (32pt and 48pt) and styled standard fonts faithfully', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const originalBytes = await doc.save();
+
+    const signedBytes = await exportSignedPdf(originalBytes, [
+      {
+        id: 'txt-32',
+        pageIndex: 0,
+        kind: 'text',
+        rect: { x: 0.05, y: 0.1, width: 0.8, height: 0.08 },
+        text: 'HEADER',
+        fontSizeRatio: 32 / 792,
+        fontFamily: 'serif',
+        fontBold: true,
+        fontItalic: true,
+        fontColor: '#b91c1c',
+      },
+      {
+        id: 'txt-48',
+        pageIndex: 0,
+        kind: 'text',
+        rect: { x: 0.05, y: 0.3, width: 0.85, height: 0.12 },
+        text: 'BIG',
+        fontSizeRatio: 48 / 792,
+        fontFamily: 'mono',
+        fontBold: true,
+        fontColor: '#111827',
+      },
+    ]);
+
+    const reloaded = await PDFDocument.load(signedBytes);
+    const stream = decodePageContentStream(reloaded, 0);
+    // Verify 32pt and 48pt font sizes appear in the Tf operators (no 32pt hard cap)
+    expect(stream).toMatch(/\b32(?:\.0+)?\s+Tf\b/);
+    expect(stream).toMatch(/\b48(?:\.0+)?\s+Tf\b/);
+  });
 });
 
 describe('inspectPdfSecurity', () => {

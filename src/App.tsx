@@ -17,6 +17,13 @@ import { exportFlattenedPdf, exportSignedPdf, inspectPdfSecurity } from './lib/p
 import { getTodayFormatted } from './lib/dateUtils';
 import { clamp } from './lib/mathUtils';
 import { filterRestorableStamps, upsertSessionSummary } from './lib/sessionUtils';
+import {
+  FALLBACK_TEXT_SIZE_PT,
+  buildResizedTextStampPatch,
+  computeInitialTextStampBox,
+  ptToFontSizeRatio,
+  type TextStyleDefaults,
+} from './lib/textStyleUtils';
 import { TopBar, type ActivePlacementTool } from './components/TopBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { PdfWorkspace } from './components/PdfWorkspace';
@@ -42,6 +49,7 @@ export function App() {
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pages, setPages] = useState<PdfPageInfo[]>([]);
+  const [docBaselineTextSizePt, setDocBaselineTextSizePt] = useState<number>(FALLBACK_TEXT_SIZE_PT);
   const [zoom, setZoom] = useState(() =>
     typeof window === 'undefined' ? 1.05 : Number(clamp((window.innerWidth - 330) / 612, 0.75, 1.15).toFixed(2))
   );
@@ -80,6 +88,56 @@ export function App() {
   const initialAssets = signatures.filter((s) => s.assetKind === 'initials');
   const activeSignature = fullSignatures.find((s) => s.id === settings.activeSignatureId) ?? fullSignatures[0] ?? null;
   const activeInitials = initialAssets.find((s) => s.id === settings.activeInitialsId) ?? initialAssets[0] ?? null;
+
+  const textDefaults: TextStyleDefaults = {
+    sizeMode: settings.defaultTextSizeMode,
+    sizePt: settings.defaultTextSizePt,
+    font: settings.defaultTextFont,
+    color: settings.defaultTextColor,
+    bold: settings.defaultTextBold,
+    italic: settings.defaultTextItalic,
+  };
+  const effectiveTextSizePt =
+    settings.defaultTextSizeMode === 'auto' ? docBaselineTextSizePt : settings.defaultTextSizePt;
+  const textStampCount = stamps.filter((s) => s.kind === 'text' || s.kind === 'date').length;
+
+  const handleChangeTextDefaults = useCallback(
+    (patch: Partial<TextStyleDefaults>) => {
+      setSettings((prev) => {
+        const next: AppSettings = {
+          ...prev,
+          ...(patch.sizeMode !== undefined ? { defaultTextSizeMode: patch.sizeMode } : {}),
+          ...(patch.sizePt !== undefined ? { defaultTextSizePt: patch.sizePt } : {}),
+          ...(patch.font !== undefined ? { defaultTextFont: patch.font } : {}),
+          ...(patch.color !== undefined ? { defaultTextColor: patch.color } : {}),
+          ...(patch.bold !== undefined ? { defaultTextBold: patch.bold } : {}),
+          ...(patch.italic !== undefined ? { defaultTextItalic: patch.italic } : {}),
+        };
+        void api.saveSettings(next);
+        return next;
+      });
+    },
+    [api]
+  );
+
+  const handleApplyTextDefaultsToAll = () => {
+    if (textStampCount === 0) return;
+    pushHistory();
+    setStamps((prev) =>
+      prev.map((s) => {
+        if (s.kind !== 'text' && s.kind !== 'date') return s;
+        const sizePatch = buildResizedTextStampPatch(s, effectiveTextSizePt, pages[s.pageIndex]);
+        return {
+          ...s,
+          ...sizePatch,
+          fontColor: settings.defaultTextColor,
+          fontFamily: settings.defaultTextFont,
+          fontBold: settings.defaultTextBold,
+          fontItalic: settings.defaultTextItalic,
+        };
+      })
+    );
+  };
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = uid('toast');
@@ -341,6 +399,7 @@ export function App() {
       setPdfBytes(bytes);
       setPdfDoc(loaded.doc);
       setPages(loaded.pages);
+      setDocBaselineTextSizePt(loaded.baselineTextSizePt);
       setStamps(freshStamps);
       setHistory([]);
       setSelectedStampId(null);
@@ -357,20 +416,20 @@ export function App() {
           pushToast({
             tone: 'error',
             title: 'Encrypted PDF',
-            description: 'This PDF is encrypted and cannot be saved cleanly until decrypted.',
+            description: 'Decrypt before saving.',
           });
         } else if (sec.hasDigitalSignatures) {
           pushToast({
             tone: 'info',
-            title: 'Digitally signed PDF',
-            description: 'Saving will add visual stamps and invalidate existing digital signatures.',
+            title: 'Digitally signed',
+            description: 'Saving invalidates signatures.',
           });
         }
       } catch {
         // Non-fatal inspection error
       }
     } catch (err) {
-      pushToast({ tone: 'error', title: 'Unable to open PDF', description: err instanceof Error ? err.message : 'The file may be corrupted or unsupported.' });
+      pushToast({ tone: 'error', title: 'Can’t open PDF', description: err instanceof Error ? err.message : 'Unsupported file.' });
     }
   };
 
@@ -384,8 +443,7 @@ export function App() {
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
         pushToast({
           tone: 'error',
-          title: 'Session unavailable',
-          description: 'This saved session could not be loaded and was removed from the list.',
+          title: 'Draft unavailable',
         });
         return;
       }
@@ -411,6 +469,7 @@ export function App() {
       setPdfBytes(loadedSession.pdfBytes);
       setPdfDoc(loadedDoc.doc);
       setPages(loadedDoc.pages);
+      setDocBaselineTextSizePt(loadedDoc.baselineTextSizePt);
       setZoom(nextZoom);
       setStamps(restoredStamps);
       setHistory([]);
@@ -424,8 +483,8 @@ export function App() {
     } catch (err) {
       pushToast({
         tone: 'error',
-        title: 'Unable to resume session',
-        description: err instanceof Error ? err.message : 'The saved session may be corrupted.',
+        title: 'Can’t open draft',
+        description: err instanceof Error ? err.message : 'Corrupted draft.',
       });
     } finally {
       setResumingSessionId(null);
@@ -447,6 +506,7 @@ export function App() {
     setPdfBytes(null);
     setPdfDoc(null);
     setPages([]);
+    setDocBaselineTextSizePt(FALLBACK_TEXT_SIZE_PT);
     setStamps(empty);
     setHistory([]);
     setSelectedStampId(null);
@@ -491,7 +551,7 @@ export function App() {
   const handleDropPdfFile = async (file: File) =>
     isPdf(file)
       ? openPdfBytes(file.name, new Uint8Array(await file.arrayBuffer()))
-      : pushToast({ tone: 'error', title: 'Please drop a PDF file', description: `"${file.name}" is not a PDF document.` });
+      : pushToast({ tone: 'error', title: 'PDFs only', description: file.name });
 
   const handleEditStamp = (nextId: string | null) => {
     if (editingStampId && editingStampId !== nextId) {
@@ -512,13 +572,11 @@ export function App() {
     if (nextTool === 'signature' && !activeSignature) {
       setPendingToolAfterAsset('signature');
       openStudio('signature');
-      pushToast({ tone: 'info', title: 'Set up your signature once', description: 'Upload or draw a signature, then click anywhere on the PDF to place it.' });
       return;
     }
     if (nextTool === 'initials' && !activeInitials) {
       setPendingToolAfterAsset('initials');
       openStudio('initials');
-      pushToast({ tone: 'info', title: 'Set up your initials once', description: 'Type, draw, or upload your initials, then click anywhere on the PDF to place them.' });
       return;
     }
     handleEditStamp(null);
@@ -552,6 +610,7 @@ export function App() {
     const pageInfo = pages[pageIndex];
     const pageAspect = pageInfo ? pageInfo.width / Math.max(1, pageInfo.height) : 612 / 792;
 
+    const textFontSizeRatio = ptToFontSizeRatio(effectiveTextSizePt, pageInfo);
     let w = 0.22;
     let h = 0.032;
     if (tool === 'signature' && activeSignature) {
@@ -562,9 +621,10 @@ export function App() {
       w = 0.075;
       const assetRatio = activeInitials.height / Math.max(1, activeInitials.width);
       h = clamp(w * assetRatio * pageAspect, 0.024, 0.055);
-    } else if (tool === 'date') {
-      w = 0.16;
-      h = 0.032;
+    } else if (tool === 'date' || tool === 'text') {
+      const box = computeInitialTextStampBox(tool, textFontSizeRatio, pageAspect);
+      w = box.width;
+      h = box.height;
     }
 
     const rect = {
@@ -586,8 +646,11 @@ export function App() {
               rect,
               rotation: 0,
               text: tool === 'date' ? getTodayFormatted(settings.defaultDateFormat) : '',
-              fontSizeRatio: 0.0145,
-              fontColor: '#172542',
+              fontSizeRatio: textFontSizeRatio,
+              fontColor: settings.defaultTextColor,
+              fontFamily: settings.defaultTextFont,
+              fontBold: settings.defaultTextBold,
+              fontItalic: settings.defaultTextItalic,
             };
 
     setStamps((p) => [...p, nextStamp]);
@@ -638,19 +701,21 @@ export function App() {
             hasUnsavedChanges: false,
           });
         }
-        pushToast({ tone: 'success', title: 'Signed PDF saved successfully', description: res.filePath || outName, filePath: api.isElectron ? res.filePath : undefined });
+        pushToast({ tone: 'success', title: 'Saved', description: res.filePath || outName, filePath: api.isElectron ? res.filePath : undefined });
       } else if (res.error) {
-        pushToast({ tone: 'error', title: 'Failed to save PDF', description: res.error });
+        pushToast({ tone: 'error', title: 'Save failed', description: res.error });
       }
     } catch (err) {
-      pushToast({ tone: 'error', title: 'PDF export failed', description: err instanceof Error ? err.message : String(err) });
+      pushToast({ tone: 'error', title: 'Export failed', description: err instanceof Error ? err.message : String(err) });
     } finally { setIsSaving(false); }
   };
 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e) => {
     const t = e.target as HTMLElement | null;
-    const inInput = Boolean(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+    const inInput = Boolean(
+      t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+    );
     const hasModal = showSigStudio || showSettings;
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o' && !hasModal) {
@@ -742,12 +807,11 @@ export function App() {
             if (!st) return;
             setUpdateState(st);
             if (st.phase === 'not-available') {
-              const trackName = st.channel === 'beta' ? 'beta' : 'stable';
-              pushToast({ tone: 'info', title: 'You are up to date', description: `Yellowtab v${st.currentVersion} is the latest ${trackName} version.` });
+              pushToast({ tone: 'info', title: 'Up to date', description: `v${st.currentVersion}` });
             } else if (st.phase === 'unsupported') {
-              pushToast({ tone: 'info', title: 'Updates unavailable', description: st.error || 'Auto-updates run in packaged builds.' });
+              pushToast({ tone: 'info', title: 'Updates unavailable', description: st.error || 'Installer builds only.' });
             } else if (st.phase === 'error') {
-              pushToast({ tone: 'error', title: 'Update check failed', description: st.error || 'Could not reach update server.' });
+              pushToast({ tone: 'error', title: 'Update failed', description: st.error || 'Server unreachable.' });
             }
           });
         } : undefined}
@@ -756,6 +820,11 @@ export function App() {
         onSelectTool={handleSelectTool}
         onZoomChange={setZoom}
         onUndo={handleUndo}
+        textDefaults={textDefaults}
+        docBaselineTextSizePt={docBaselineTextSizePt}
+        textStampCount={textStampCount}
+        onChangeTextDefaults={handleChangeTextDefaults}
+        onApplyTextDefaultsToAll={handleApplyTextDefaultsToAll}
       />
 
       <UpdateBanner
@@ -832,7 +901,6 @@ export function App() {
             pushToast({
               tone: 'success',
               title: `Saved "${newAsset.name}"`,
-              description: kind === 'initials' ? 'Transparent initials saved to your local vault.' : 'Transparent signature saved to your local vault.',
             });
             if (pendingToolAfterAsset === kind) {
               setPendingToolAfterAsset(null);
@@ -866,10 +934,10 @@ export function App() {
             await api.saveSettings(next);
             pushToast({
               tone: 'success',
-              title: 'Preferences saved',
+              title: 'Saved',
               description: trackChanged
-                ? `Switched to the ${next.updateChannel === 'beta' ? 'Beta' : 'Stable'} release track.`
-                : 'Your preferences have been updated.',
+                ? `${next.updateChannel === 'beta' ? 'Beta' : 'Stable'} channel`
+                : undefined,
             });
             if (trackChanged && api.isElectron) {
               setDismissedUpdateVersion(null);

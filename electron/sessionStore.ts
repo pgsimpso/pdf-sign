@@ -22,6 +22,9 @@ export interface StoredStamp {
   text?: string;
   fontSizeRatio?: number;
   fontColor?: string;
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  fontBold?: boolean;
+  fontItalic?: boolean;
 }
 
 export interface SessionSummary {

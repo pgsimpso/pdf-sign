@@ -1,6 +1,7 @@
 import type * as pdfjsLib from 'pdfjs-dist';
-import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFImage, type PDFPage } from 'pdf-lib';
-import type { NormalizedRect, PdfPageInfo, PlacedStamp } from '../types';
+import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import type { NormalizedRect, PdfPageInfo, PlacedStamp, TextFontFamily } from '../types';
+import { getCssFontFamily } from './textStyleUtils';
 
 export interface PdfSecurityInfo {
   isEncrypted: boolean;
@@ -32,6 +33,25 @@ const parseHex = (hex?: string) => {
   const c = hex.replace(/^#/, '');
   return rgb(parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255);
 };
+
+function resolveStandardFont(fontFamily?: TextFontFamily, bold?: boolean, italic?: boolean): StandardFonts {
+  if (fontFamily === 'serif') {
+    if (bold && italic) return StandardFonts.TimesRomanBoldItalic;
+    if (bold) return StandardFonts.TimesRomanBold;
+    if (italic) return StandardFonts.TimesRomanItalic;
+    return StandardFonts.TimesRoman;
+  }
+  if (fontFamily === 'mono') {
+    if (bold && italic) return StandardFonts.CourierBoldOblique;
+    if (bold) return StandardFonts.CourierBold;
+    if (italic) return StandardFonts.CourierOblique;
+    return StandardFonts.Courier;
+  }
+  if (bold && italic) return StandardFonts.HelveticaBoldOblique;
+  if (bold) return StandardFonts.HelveticaBold;
+  if (italic) return StandardFonts.HelveticaOblique;
+  return StandardFonts.Helvetica;
+}
 
 export async function inspectPdfSecurity(pdfBytes: Uint8Array): Promise<PdfSecurityInfo> {
   let pdfDoc: PDFDocument;
@@ -98,7 +118,16 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
   }
 
   const pages = pdfDoc.getPages();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontCache = new Map<StandardFonts, PDFFont>();
+  const getEmbeddedFont = async (stamp: PlacedStamp): Promise<PDFFont> => {
+    const key = resolveStandardFont(stamp.fontFamily, stamp.fontBold, stamp.fontItalic);
+    let embedded = fontCache.get(key);
+    if (!embedded) {
+      embedded = await pdfDoc.embedFont(key);
+      fontCache.set(key, embedded);
+    }
+    return embedded;
+  };
   const pngCache = new Map<string, PDFImage>();
 
   for (const stamp of stamps) {
@@ -118,9 +147,11 @@ export async function exportSignedPdf(originalPdfBytes: Uint8Array, stamps: Plac
       page.drawImage(png, { ...pos, width: drawW, height: drawH, rotate: degrees(drawAngle) });
     } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
       const text = stamp.text.trim();
-      const base = Math.max(7, Math.min(32, (stamp.fontSizeRatio ?? 0.0145) * m.vh));
+      const font = await getEmbeddedFont(stamp);
+      const maxPt = Math.max(144, m.vh * 0.28);
+      const base = Math.max(6, Math.min(maxPt, (stamp.fontSizeRatio ?? 0.0145) * m.vh));
       const measured = font.widthOfTextAtSize(text, base);
-      const size = Math.max(7.5, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
+      const size = Math.max(6, base * (measured > m.width * 0.98 ? (m.width * 0.98) / measured : 1));
       page.drawText(text, { ...m.atRotated(2, Math.max(2, (m.height - size) * 0.28), rotDeg), size, font, color: parseHex(stamp.fontColor), rotate: degrees(drawAngle) });
     }
   }
@@ -213,13 +244,16 @@ export async function exportFlattenedPdf(
         } else if ((stamp.kind === 'date' || stamp.kind === 'text' || stamp.kind === 'initials') && stamp.text?.trim()) {
           const text = stamp.text.trim();
           const ptScale = canvas.height / Math.max(1, pageInfo.height);
-          const basePt = Math.max(7, Math.min(32, (stamp.fontSizeRatio ?? 0.0145) * pageInfo.height));
+          const maxPt = Math.max(144, pageInfo.height * 0.28);
+          const basePt = Math.max(6, Math.min(maxPt, (stamp.fontSizeRatio ?? 0.0145) * pageInfo.height));
           let fontSizePx = basePt * ptScale;
-          ctx.font = `${fontSizePx}px Helvetica, Arial, sans-serif`;
+          const stylePrefix = `${stamp.fontItalic ? 'italic ' : ''}${stamp.fontBold ? 'bold ' : ''}`;
+          const cssFamily = getCssFontFamily(stamp.fontFamily);
+          ctx.font = `${stylePrefix}${fontSizePx}px ${cssFamily}`;
           const measured = ctx.measureText(text).width;
           if (measured > boxW * 0.98 && measured > 0) {
-            fontSizePx = Math.max(7.5 * ptScale, fontSizePx * ((boxW * 0.98) / measured));
-            ctx.font = `${fontSizePx}px Helvetica, Arial, sans-serif`;
+            fontSizePx = Math.max(6 * ptScale, fontSizePx * ((boxW * 0.98) / measured));
+            ctx.font = `${stylePrefix}${fontSizePx}px ${cssFamily}`;
           }
           ctx.fillStyle = normalizeHexColor(stamp.fontColor);
           ctx.textBaseline = 'bottom';

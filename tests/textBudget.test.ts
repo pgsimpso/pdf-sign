@@ -1,7 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { SettingsModal } from '../src/components/SettingsModal';
+import { PdfWorkspace } from '../src/components/PdfWorkspace';
+import { PageOverlay } from '../src/components/PageOverlay';
+import { SignatureStudioModal } from '../src/components/SignatureStudioModal';
+import type { AppSettings, PlacedStamp } from '../src/types';
 
 const COMPONENTS_DIR = path.resolve(__dirname, '../src/components');
 
@@ -233,5 +240,247 @@ describe('UI Strict Text Budget (TSX AST Enforced)', () => {
 
     expect(emptyStatesChecked).toBeGreaterThanOrEqual(4);
     expect(violations).toEqual([]);
+  });
+
+  it('forbids prose paragraphs over 5 words anywhere in UI components', () => {
+    const violations: string[] = [];
+
+    for (const { name, sourceFile } of files) {
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxElement(node) && getTagName(node) === 'p') {
+          const variants = combineChildVariants(node.children);
+          for (const text of variants) {
+            const words = countWords(text);
+            if (words > 5) {
+              violations.push(`${name} <p> (${words} words): "${text}"`);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('forbids static prose text blocks over 5 words anywhere in UI components', () => {
+    const violations: string[] = [];
+
+    for (const { name, sourceFile } of files) {
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxText(node)) {
+          const text = node.getText().replace(/\s+/g, ' ').trim();
+          const words = countWords(text);
+          if (words > 5) {
+            violations.push(`${name} JsxText (${words} words): "${text}"`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps total static JSX copy across all components under 140 words', () => {
+    let totalWords = 0;
+
+    for (const { sourceFile } of files) {
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxText(node)) {
+          totalWords += countWords(node.getText());
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+    }
+
+    expect(totalWords).toBeLessThanOrEqual(140);
+  });
+});
+
+describe('UI Comprehension & Render Regressions', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const baseSettings: AppSettings = {
+    defaultDateFormat: 'MM/DD/YYYY',
+    defaultTextSizeMode: 'auto',
+    defaultTextSizePt: 48,
+    defaultTextFont: 'sans',
+    defaultTextColor: '#172542',
+    defaultTextBold: false,
+    defaultTextItalic: false,
+    activeSignatureId: null,
+    activeInitialsId: null,
+    autoCheckUpdates: false,
+    updateChannel: 'stable',
+    saveSessions: true,
+    clearSessionOnExport: true,
+    flattenOnExport: false,
+  };
+
+  it('SettingsModal mutes fixed stepper and uses neutral 14px Aa preview in Match PDF (auto) mode', () => {
+    const autoHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        settings: baseSettings,
+        isDesktop: true,
+        updateState: null,
+        sessionCount: 0,
+        onClearSessions: () => {},
+        onSave: () => {},
+        onCheckUpdates: () => {},
+        onDownloadUpdate: () => {},
+        onInstallUpdate: () => {},
+        onClose: () => {},
+      })
+    );
+
+    expect(autoHtml).toContain('Match PDF');
+    expect(autoHtml).toContain('opacity-60');
+    expect(autoHtml).toContain('font-size:14px');
+    expect(autoHtml).not.toContain('font-size:20px');
+    expect(autoHtml).toContain('grid-cols-8');
+    expect(autoHtml).toContain('Auto-save drafts');
+    expect(autoHtml).toContain('Clear after export');
+    expect(autoHtml).not.toContain('Delete draft on save');
+
+    const fixedHtml = renderToStaticMarkup(
+      React.createElement(SettingsModal, {
+        settings: { ...baseSettings, defaultTextSizeMode: 'fixed', defaultTextSizePt: 48 },
+        isDesktop: true,
+        updateState: null,
+        sessionCount: 0,
+        onClearSessions: () => {},
+        onSave: () => {},
+        onCheckUpdates: () => {},
+        onDownloadUpdate: () => {},
+        onInstallUpdate: () => {},
+        onClose: () => {},
+      })
+    );
+
+    expect(fixedHtml).toContain('font-size:20px');
+  });
+
+  it('PdfWorkspace clearly distinguishes local drafts from exported PDFs', () => {
+    const commonProps = {
+      doc: {} as never,
+      pages: [{ pageIndex: 0, width: 612, height: 792, rotation: 0 }],
+      zoom: 1,
+      stamps: [],
+      selectedStampId: null,
+      editingStampId: null,
+      tool: 'select' as const,
+      defaultDateFormat: 'MM/DD/YYYY' as const,
+      lastSavedAt: '2026-05-05T12:00:00.000Z',
+      onSelectStamp: () => {},
+      onEditStamp: () => {},
+      onUpdateStamp: () => {},
+      onDeleteStamp: () => {},
+      onManualPlace: () => {},
+      onJumpToStamp: () => {},
+      onCancelTool: () => {},
+      scrollContainerRef: { current: null },
+    };
+
+    const draftHtml = renderToStaticMarkup(
+      React.createElement(PdfWorkspace, {
+        ...commonProps,
+        saveStatus: 'saved',
+        lastExportedAt: null,
+        hasUnsavedChanges: true,
+      })
+    );
+    expect(draftHtml).toContain('Draft saved');
+    expect(draftHtml).not.toContain('>Saved<');
+
+    const exportedHtml = renderToStaticMarkup(
+      React.createElement(PdfWorkspace, {
+        ...commonProps,
+        saveStatus: 'saved',
+        lastExportedAt: '2026-05-05T12:05:00.000Z',
+        hasUnsavedChanges: false,
+      })
+    );
+    expect(exportedHtml).toContain('Exported');
+
+    const errorHtml = renderToStaticMarkup(
+      React.createElement(PdfWorkspace, {
+        ...commonProps,
+        saveStatus: 'error',
+        lastExportedAt: null,
+        hasUnsavedChanges: true,
+      })
+    );
+    expect(errorHtml).toContain('Draft unsaved');
+  });
+
+  it('PageOverlay quick-date popover deduplicates identical formatted dates on month === day', () => {
+    const dateStamp: PlacedStamp = {
+      id: 'date-1',
+      pageIndex: 0,
+      kind: 'date',
+      rect: { x: 0.2, y: 0.2, width: 0.2, height: 0.04 },
+      text: '05/05/2026',
+    };
+    const renderOverlay = () =>
+      renderToStaticMarkup(
+        React.createElement(PageOverlay, {
+          pageIndex: 0,
+          pageInfo: { pageIndex: 0, width: 612, height: 792, rotation: 0 },
+          pageWidthPx: 612,
+          pageHeightPx: 792,
+          stamps: [dateStamp],
+          selectedStampId: 'date-1',
+          editingStampId: 'date-1',
+          tool: 'select',
+          defaultDateFormat: 'MM/DD/YYYY',
+          onSelectStamp: () => {},
+          onEditStamp: () => {},
+          onUpdateStamp: () => {},
+          onDeleteStamp: () => {},
+          onManualPlace: () => {},
+        })
+      );
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 4, 5, 12, 0, 0)); // May 5, 2026
+    const sameDayHtml = renderOverlay();
+    expect(sameDayHtml.match(/>05\/05\/2026</g)?.length).toBe(1);
+    expect(sameDayHtml).toContain('>2026-05-05<');
+    expect(sameDayHtml).toContain('>May 5, 2026<');
+    expect(sameDayHtml).toContain('col-span-2');
+
+    vi.setSystemTime(new Date(2026, 8, 30, 12, 0, 0)); // Sep 30, 2026
+    const diffDayHtml = renderOverlay();
+    expect(diffDayHtml).toContain('>09/30/2026<');
+    expect(diffDayHtml).toContain('>2026-09-30<');
+    expect(diffDayHtml).toContain('>Sep 30, 2026<');
+    expect(diffDayHtml).toContain('>30/09/2026<');
+  });
+
+  it('SignatureStudioModal renders visual color swatches for initials ink selection', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SignatureStudioModal, {
+        signatures: [],
+        activeSignatureId: null,
+        activeInitialsId: null,
+        initialMode: 'initials',
+        onSelectSignature: () => {},
+        onSaveSignature: () => {},
+        onDeleteSignature: () => {},
+        onClose: () => {},
+      })
+    );
+    expect(html).toContain('aria-label="Navy"');
+    expect(html).toContain('aria-label="Black"');
+    expect(html).toContain('aria-label="Blue"');
+    expect(html).not.toContain('>navy<');
+    expect(html).not.toContain('>black<');
+    expect(html).not.toContain('>blue<');
   });
 });

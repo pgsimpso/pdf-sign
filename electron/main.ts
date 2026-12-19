@@ -32,6 +32,12 @@ type SigRecord = SigBase & { fileName: string };
 type SigPayload = SigBase & { dataUrl: string };
 interface AppSettings {
   defaultDateFormat: 'MM/DD/YYYY' | 'YYYY-MM-DD' | 'MMM D, YYYY' | 'DD/MM/YYYY';
+  defaultTextSizeMode?: 'auto' | 'fixed';
+  defaultTextSizePt?: number;
+  defaultTextFont?: 'sans' | 'serif' | 'mono';
+  defaultTextColor?: string;
+  defaultTextBold?: boolean;
+  defaultTextItalic?: boolean;
   activeSignatureId: string | null;
   activeInitialsId?: string | null;
   autoCheckUpdates?: boolean;
@@ -44,6 +50,12 @@ interface DiskMeta { signatures: SigRecord[]; settings: AppSettings; }
 
 const DEFAULT_SETTINGS: AppSettings = {
   defaultDateFormat: 'MM/DD/YYYY',
+  defaultTextSizeMode: 'auto',
+  defaultTextSizePt: 14,
+  defaultTextFont: 'sans',
+  defaultTextColor: '#172542',
+  defaultTextBold: false,
+  defaultTextItalic: false,
   activeSignatureId: null,
   activeInitialsId: null,
   autoCheckUpdates: false,
@@ -52,8 +64,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   clearSessionOnExport: true,
   flattenOnExport: false,
 };
+const sanitizeTextSizePt = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(96, Math.max(6, value))) : 14;
 const sanitize = (r?: Partial<AppSettings>): AppSettings => ({
   defaultDateFormat: r?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
+  defaultTextSizeMode: r?.defaultTextSizeMode === 'fixed' ? 'fixed' : 'auto',
+  defaultTextSizePt: sanitizeTextSizePt(r?.defaultTextSizePt),
+  defaultTextFont: r?.defaultTextFont === 'serif' || r?.defaultTextFont === 'mono' ? r.defaultTextFont : 'sans',
+  defaultTextColor: typeof r?.defaultTextColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.defaultTextColor) ? r.defaultTextColor : '#172542',
+  defaultTextBold: typeof r?.defaultTextBold === 'boolean' ? r.defaultTextBold : false,
+  defaultTextItalic: typeof r?.defaultTextItalic === 'boolean' ? r.defaultTextItalic : false,
   activeSignatureId: typeof r?.activeSignatureId === 'string' ? r.activeSignatureId : null,
   activeInitialsId: typeof r?.activeInitialsId === 'string' ? r.activeInitialsId : null,
   autoCheckUpdates: typeof r?.autoCheckUpdates === 'boolean' ? r.autoCheckUpdates : false,

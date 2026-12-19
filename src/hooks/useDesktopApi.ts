@@ -1,7 +1,21 @@
 import type { AppSettings, DesktopApi, LoadedSession, PersistedStore, SessionSaveRequest, SessionSummary } from '../types';
+import {
+  DEFAULT_TEXT_COLOR,
+  FALLBACK_TEXT_SIZE_PT,
+  sanitizeTextColor,
+  sanitizeTextFont,
+  sanitizeTextSizeMode,
+  sanitizeTextSizePt,
+} from '../lib/textStyleUtils';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultDateFormat: 'MM/DD/YYYY',
+  defaultTextSizeMode: 'auto',
+  defaultTextSizePt: FALLBACK_TEXT_SIZE_PT,
+  defaultTextFont: 'sans',
+  defaultTextColor: DEFAULT_TEXT_COLOR,
+  defaultTextBold: false,
+  defaultTextItalic: false,
   activeSignatureId: null,
   activeInitialsId: null,
   autoCheckUpdates: false,
@@ -13,6 +27,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 const sanitize = (raw?: Partial<AppSettings>): AppSettings => ({
   defaultDateFormat: raw?.defaultDateFormat ?? DEFAULT_SETTINGS.defaultDateFormat,
+  defaultTextSizeMode: sanitizeTextSizeMode(raw?.defaultTextSizeMode),
+  defaultTextSizePt: sanitizeTextSizePt(raw?.defaultTextSizePt, DEFAULT_SETTINGS.defaultTextSizePt),
+  defaultTextFont: sanitizeTextFont(raw?.defaultTextFont),
+  defaultTextColor: sanitizeTextColor(raw?.defaultTextColor),
+  defaultTextBold: typeof raw?.defaultTextBold === 'boolean' ? raw.defaultTextBold : false,
+  defaultTextItalic: typeof raw?.defaultTextItalic === 'boolean' ? raw.defaultTextItalic : false,
   activeSignatureId: typeof raw?.activeSignatureId === 'string' ? raw.activeSignatureId : null,
   activeInitialsId: typeof raw?.activeInitialsId === 'string' ? raw.activeInitialsId : null,
   autoCheckUpdates: typeof raw?.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : false,
